@@ -1,0 +1,17 @@
+# Pinned Stock image relative to firmware/.
+[stock]
+file = "stock.img"
+size_bytes = 9437188
+sha256 = "da548c0b13b67180c6a2c2d8d2f32bbedbcc57efdf4d398f232839c591b70e6a"
+
+[crc]
+offset = 0x900000
+name = "Rockchip CRC32"
+polynomial = 0x04C10DB7
+init = 0
+refin = false
+refout = false
+xorout = 0
+byteorder = "little"
+check = 0x889A9615  # ASCII 123456789
+stock = 0xCEACF972  # 72 F9 AC CE

@@ -1,0 +1,15 @@
+# Local images and packages
+*.[iI][mM][gG]
+*.[zZ][iI][pP]
+*.[aA][pP][kK]
+
+# Environment, local data and outputs
+/.venv/
+/knowledge/
+/AGENTS.md
+/local/
+/out/
+/tmp/
+__pycache__/
+*.py[cod]
+*.log

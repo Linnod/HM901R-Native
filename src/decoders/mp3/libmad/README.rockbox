@@ -1,0 +1,14 @@
+HM901R uses the Layer III subset of libmad 0.15.1b from Rockbox
+(lib/rbcodec/codecs/libmad, revision 7bb5714431be1baa3e4b7311fdd1620bef99cda1).
+See COPYING, COPYRIGHT and CREDITS.
+
+frame.c rejects other layers at header decode and calls mad_layer_III directly.
+mad.h and global.h use the same fixed-point configuration from ../overlay_inc/config.h
+via mad_iram.h. FPM_64BIT and OPT_ACCURACY select rounded 64-bit products.
+On Cortex-M3, mad_mul_round forms the signed product with SMULL. LSRS
+extracts the rounding bit into carry and ADC adds it while joining the
+two words. The shift is 16 for the synthesis window and 28 elsewhere.
+fixed.h uses freestanding stdint.h. ../overlay_inc/codeclib.h supplies the
+Rockbox byte swap and empty placement attributes for the little-endian overlay.
+synth.c corrects costab12 to round(cos(12 * pi / 64) * 2^31), matching
+the other DCT coefficients and the documented value 0.831469612.

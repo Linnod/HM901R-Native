@@ -1,0 +1,162 @@
+#include "../core/board.h"
+#include "../usb/usb.h"
+#include "api.h"
+#include "../bluetooth/transport.h"
+#include "player_data.h"
+#include "../library/library.h"
+#include "reports.h"
+
+#include "../sys/journal_format.h"
+
+// MSC owns these banks only after transport_disconnect. Capture reports
+// here while local playback is active, including during window repairs.
+BYTE *diagnostics(void) { return usb_services.write_bank[0]; }
+
+_Static_assert(4+32*512<=LOCAL_REPLY_BYTES,"fault report bank");
+_Static_assert(4+128+9*512+544*16<=LOCAL_REPLY_BYTES,"session report bank");
+enum { HEADS=16, COUNT=JOURNAL_SECTORS-HEADS };
+static int journal_valid(const JournalPage *p)
+{
+    return p->magic==J_MAGIC && p->installation==handoff[4] &&
+           p->checksum==~ieee_crc32_update(~0u,p,508);
+}
+
+static int journal_head(JournalPage *p,unsigned *latest,unsigned *fault)
+{
+    *latest=*fault=0;
+    for (unsigned i=0;i<HEADS;++i) {
+        if (native_read(JOURNAL_BASE+i,1,p)) return -1;
+        if (p->kind==J_INDEX && p->seq%HEADS==i && p->seq>*latest &&
+            journal_valid(p) && p->fault<=p->seq) {
+            *latest=p->seq;
+            *fault=p->fault;
+        }
+    }
+    return 0;
+}
+
+static int journal_owned(unsigned sector,JournalPage *scratch)
+{
+    return !native_read(sector,1,scratch) &&
+        (blank_page((const unsigned *)scratch) || journal_valid(scratch));
+}
+
+// Never access a card or eMMC in the exception handler. On a warm boot
+// commit the retained page before its index. Retry an interrupted write
+// at the same position, leaving the last complete chain readable.
+__attribute__((noinline)) void archive_fault(void)
+{
+    JournalPage *retained=(JournalPage *)NATIVE_RETAIN;
+    if (retained->kind!=J_FAULT || !handoff[4] || !journal_valid(retained)) return;
+    JournalPage *p=(JournalPage *)diagnostics(), *scratch=p+1;
+    unsigned latest,fault;
+    if (journal_head(scratch,&latest,&fault) || latest==~0u) return;
+    unsigned seq=latest+1, data=JOURNAL_BASE+HEADS+latest%COUNT, index=JOURNAL_BASE+seq%HEADS;
+    if (!journal_owned(data,scratch) || !journal_owned(index,scratch)) return;
+    *p=*retained;
+    p->seq=seq;
+    p->fault=seq-fault<COUNT ? fault : 0;
+    p->checksum=~ieee_crc32_update(~0u,p,508);
+    if (native_journal_write(data,p)) return;
+    p->kind=J_INDEX;
+    p->fault=seq;
+    p->checksum=~ieee_crc32_update(~0u,p,508);
+    if (!native_journal_write(index,p)) retained->magic=0;
+}
+
+static int crash_report(BYTE *dst)
+{
+    JournalPage *p=(JournalPage *)(dst+4);
+    unsigned latest,fault,n=0;
+    if (journal_head(p,&latest,&fault)) return -1;
+    while (fault && latest-fault<COUNT && n<32) {
+        if (native_read(JOURNAL_BASE+HEADS+(fault-1)%COUNT,1,p) ||
+            p->seq!=fault || !journal_valid(p) || p->kind!=J_FAULT || p->fault>=fault) return -1;
+        fault=p->fault;
+        p++; n++;
+    }
+    return n*512;
+}
+
+static int session_report(BYTE *p,unsigned previous)
+{
+    const unsigned sid=1;
+    if (!native_live(sid,0,128-previous,p)) return 0;
+    unsigned token=ld_32(p+4), count=ld_32(p+8), keys=ld_32(p+24);
+    if (count>9 || keys>544) return -1;
+    if (!previous) {
+        memcpy(p+28,"TRN1",4);
+        memcpy(p+32,(const void *)&transport_stats,sizeof transport_stats);
+    }
+    for (unsigned i=0;i<count*4;i++)
+        if (!native_live(sid,token,129+i,p+128*(i+1))) return -1;
+    unsigned n=128+count*512;
+    for (unsigned i=0;i*8<keys;i++)
+        if (!native_live(sid,token,180+i,p+n+i*128)) return -1;
+    return n+keys*16;
+}
+
+void diagnostic_command(unsigned source)
+{
+    if (source>2) { api_result(API_INVALID,0,0); return; }
+    BYTE *data=diagnostics();
+    int n=source==2 ? crash_report(data) : session_report(data+4,source);
+    if (n<0) { api_result(API_ERROR,0,0); return; }
+    memcpy(data,&n,4);
+    api_stream(n+4);
+}
+
+static struct { unsigned sector, free, valid, pending; } storage_info;
+void storage_report(int pending) { storage_info.pending=pending; }
+void storage_invalidate(void) { storage_info=(typeof(storage_info)){0}; }
+
+static void report_system(void)
+{
+    BYTE data[30];
+    system_info(data);
+    uint64_t bytes=(uint64_t)((USB_SECTORS-2080)/64)<<15;
+    uint64_t available=(uint64_t)storage_info.free<<15;
+    memcpy(data+14,&bytes,8);
+    memcpy(data+22,&available,8);
+    api_result(API_OK,data,sizeof data);
+}
+
+// Only LUN1 has this fixed FAT32 geometry. Count entries directly instead
+// of trusting stale FSInfo, and split the walk across scheduler turns.
+void storage_step(void)
+{
+    if (!storage_info.pending) return;
+    if (storage_info.valid) {
+        storage_info.pending=0;
+        report_system();
+        return;
+    }
+    enum { CLUSTERS=(USB_SECTORS-2080)/64 };
+    unsigned *page=(unsigned *)media_staging;
+    for (unsigned i=0;i<4;i++) {
+        unsigned sector=storage_info.sector;
+        if (usb_sector(1,sector ? 31+sector : 0,0,page)) goto fail;
+        if (!sector) {
+            if (blank_page(page)) {
+                storage_info.free=CLUSTERS-1;
+                storage_info.valid=1;
+                return;
+            }
+            BYTE *b=(BYTE *)page;
+            if (ld_16(b+11)!=512 || b[13]!=64 || ld_16(b+14)!=32 ||
+                b[16]!=2 || ld_32(b+36)!=1024 || ld_32(b+32)!=USB_SECTORS) goto fail;
+            storage_info.free=0;
+        } else {
+            for (unsigned j=0;j<128;j++) {
+                unsigned k=(sector-1)*128+j;
+                if (k>=2 && k<CLUSTERS+2 && !(page[j]&0xfffffff)) storage_info.free++;
+            }
+            if (sector*128>=CLUSTERS+2) { storage_info.valid=1; return; }
+        }
+        storage_info.sector++;
+    }
+    return;
+fail:
+    storage_info=(typeof(storage_info)){0};
+    api_result(API_ERROR,0,0);
+}

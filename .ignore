@@ -1,0 +1,8 @@
+# Exclusions for routine source searches
+/.git/
+/.venv/
+/local/
+/out/
+/tmp/
+**/__pycache__/
+/firmware/*.[iI][mM][gG]

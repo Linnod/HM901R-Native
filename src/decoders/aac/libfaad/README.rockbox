@@ -1,0 +1,55 @@
+Library: libfaad (FAAD2)
+Imported: 2005-10-31 by Dave Chapman
+
+This directory contains the libfaad library from the FAAD2 project.
+
+LICENSING INFORMATION
+
+FAAD2 is licensed under the GNU General Public License and is
+Copyright (C) 2003 M. Bakker (mbakker(at)nero.com), Ahead Software AG
+
+IMPORT DETAILS
+
+The decoder is based on the CVS version of libfaad from 2 February 2005.
+
+A non GPL compatible clause was added to the license as part of the
+CVS commit on 2 February 2005 - so we are not able to use later
+versions of that project in Rockbox.
+
+
+
+HM901R PORT
+
+Source: Rockbox lib/rbcodec/codecs/libfaad at
+7bb5714431be1baa3e4b7311fdd1620bef99cda1. This subset contains the
+fixed-point AAC-LC sources and their required headers. SBR and PS are
+disabled. The transform routines come from the shared Rockbox code in
+../../wma/lib. The headers in ../shim provide
+the freestanding configuration and compatibility macros.
+
+The private bit reader accepts up to 8192 bytes and reserves 12 additional
+zero bytes for lookahead. It limits consumption to the supplied bits and
+rejects invalid input lengths. The decoder guards short header reads.
+The Huffman low-word cast and section-length comparison are explicit.
+NeAACDecOpen resets the noise generator to its original seed each time.
+Both state words live in BSS so playback leaves the loaded image intact.
+
+The build generates iq_table.h with aac_iq_table() in
+../../../../tools/build/native_core.py. Each of the 8192 entries packs
+the exponent and a 27-bit significand of the inverse quantizer. The
+fixed-point path in specrec.c applies the quarter-step multiplier and
+the IMDCT scale in one rounded operation with a 64-bit intermediate.
+This keeps the 32 KiB table size and preserves small coefficients.
+For shifts from 33 to 56 the high word contains the rounding bit and
+all retained bits. The positive product is below 2^56 and the sign
+is restored after rounding.
+
+On Cortex-M3, filtbank.c processes four aligned Q31 window coefficients
+at a time. Each product doubles the signed high word, preserving the
+ARM MUL_F truncation before overlap addition. The IMDCT writes all of
+transf_buf in one long transform or eight consecutive short transforms.
+Only the separate overlap buffer carries samples into the next frame.
+
+drc.c applies fractional dynamic range gains with MUL_C for the Q28
+coefficients in drc_pow2_table. The square root of two uses enough
+decimal digits to round correctly at that precision.

@@ -1,0 +1,75 @@
+name: Native firmware
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+
+      # Invoke the same builder as build.cmd with the interpreter selected above.
+      - name: Build Native and run ARM tests without Stock
+        run: python -B -I -u -X utf8 tools/build/native.py --player
+
+      - name: Verify the tested image
+        shell: pwsh
+        run: |
+          $report = Get-Content -Raw out/player/checks.json | ConvertFrom-Json
+          $app = $report.application
+          $hash = (Get-FileHash out/player/HM901RFW.IMG -Algorithm SHA256).Hash
+          if ($report.git.commit -ne $env:GITHUB_SHA -or $report.git.dirty -ne $false) {
+            throw 'The tested revision does not match the clean checkout.'
+          }
+          if ($hash -ne $app.sha256) { throw 'Native image differs from the accepted package.' }
+          "Native $($app.name) / CRC $($app.crc.ToString('X8')) / $($app.packet_bytes) bytes" >> $env:GITHUB_STEP_SUMMARY
+          "SHA-256 $hash" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Check indexed MP3 and AAC seeks
+        run: python -B -I -u -X utf8 tests/seek_pcm.py
+
+      - name: Check MP3 seek accuracy and PCM hashes
+        run: python -B -I -u -X utf8 tests/mp3_compare.py
+
+      - name: Package Native sources and license notices
+        run: python -B -I -u -X utf8 tools/build/release.py
+
+      - name: Upload matching sources before the binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: out/player/native-source-${{ github.sha }}.zip
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload the card image
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: out/player/HM901RFW.IMG
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload reports and matching debug files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-evidence-${{ github.sha }}
+          path: |
+            out/player/checks.json
+            out/player/Native-*/*/checks.json
+            out/player/Native-*/*/*.elf
+          if-no-files-found: error
