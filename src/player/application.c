@@ -353,6 +353,7 @@ void app_poll(void)
     gauge_poll(now);
     history_poll(now,0);
     if (usb!=SHARING && !usb_input) {
+        journal_poll(now);
         unsigned change=transport_poll(now,rep_soc);
         if (power_action) return;
         library_poll(now);

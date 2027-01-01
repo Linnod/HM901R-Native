@@ -326,6 +326,9 @@ def decode(raw, *, build=None):
                   task=f'{task:08X}', last_op=f'{op:02X}', head=head, lost=lost, events=[])
     if build:
         build.label(result,version,crc)
+    if kind == 2 and w[16]:
+        result['utc'] = w[16]
+        result['ref_ms'] = w[17]
     if kind == 4 and w[16]==0x31543255:
         result['uart2'] = uart_trace(w)
     if kind == 3:

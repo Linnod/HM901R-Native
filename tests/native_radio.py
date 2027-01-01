@@ -224,6 +224,13 @@ def check_radio(cpu, mmc, interrupt, resume, slot, disk, symbols, gauge, usb_byt
             assert crc32(data[:508])==unpack_from('<I',data,508)[0]
             store[addr]=bytes(data)
             return
+        if 0xe88000<=addr<0xe90000:
+            from zlib import crc32
+            kind=unpack_from('<I',data,16)[0]
+            assert len(data)==512 and data[:4]==b'JLG1' and kind in (2,5)
+            assert crc32(data[:508])==unpack_from('<I',data,508)[0]
+            store[addr]=bytes(data)
+            return
         allowed=0x28030<=addr<0x30000 or addr in (0x22004,0x22005,0x22006,0x22007)
         assert len(data)==512 and (0x60000<=addr<0x160000 or allowed), hex(addr)
         store[addr] = bytes(data)

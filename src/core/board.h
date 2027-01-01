@@ -8,6 +8,8 @@ void native_error(unsigned op, int failed);
 void native_log(unsigned event, unsigned arg, unsigned detail);
 void native_failure(unsigned event, unsigned arg, unsigned detail);
 unsigned native_live(unsigned sid, unsigned token, unsigned part, uint8_t *out);
+int native_journal_sample(void *out, unsigned utc, unsigned uptime_ms);
+void native_journal_committed(unsigned end);
 // Stable diagnostic IDs for the PC journal reader.
 enum NativeStage {
     NS_ENTRY=1, NS_TIMER, NS_KEYS, NS_UART_BEGIN, NS_UART_READY, NS_LOOP,

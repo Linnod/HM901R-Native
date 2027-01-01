@@ -87,6 +87,43 @@ def faults(symbols,segment):
     p.request('GET_DIAGNOSTICS',2,status=3)
 
 
+def journal_samples(symbols,segment):
+    from tools.diagnostics import journal as jdec
+    p=Player(symbols,segment)
+    p.cpu.mem_write(0x0301de10,pack('<I',77))
+    p.cpu.mem_write(symbols['logging'],b'\1')
+    p.cpu.mem_write(symbols['current_log']+10924-8,pack('<II',10924,0x35474f4c))
+    p.cpu.mem_write(symbols['current_log']+192*12+542*14+512,pack('<8I',0x31474c4a,77,0,0,4,5,123,1))
+    # Archive one fault first, then flush 24 logged events with a synced UTC clock.
+    body=pack('<9I',0x31474c4a,77,0,0,3,5,123,1,99).ljust(508,b'\0')
+    p.cpu.mem_write(0x0301dc00,body+pack('<I',crc32(body)))
+    p.call('archive_fault')
+    p.request('SET_TIME',1767225600)
+    for i in range(24):
+        p.call('native_log',1,0,i+1)
+    # Seed an old valid journal sector from a previous installation ID at data slot 1.
+    old=pack('<9I',0x31474c4a,102827693,1,0,2,1,999,0,1).ljust(508,b'\0')
+    p.store[JOURNAL+16+1]=old+pack('<I',crc32(old))
+    diag_addr=symbols['usb_services']
+    before=bytes(p.cpu.mem_read(diag_addr,1024))
+    p.call('journal_poll',1)
+    p.call('journal_poll',6000)
+    assert bytes(p.cpu.mem_read(diag_addr,1024))==before
+    # Read J_SAMPLE pages back over GET_DIAGNOSTICS(3).
+    samples=p.request('GET_DIAGNOSTICS',3)['data']
+    assert len(samples)==512
+    decoded=jdec.decode(samples)
+    assert decoded['kind']=='checkpoint'
+    assert decoded['sequence']==2
+    assert decoded['utc']==1767225606
+    assert decoded['ref_ms']==6000
+    assert len(decoded['events'])==24
+    # Fault chain must remain intact across interleaved J_SAMPLE writes.
+    report=p.request('GET_DIAGNOSTICS',2)['data']
+    assert len(report)==512
+    assert unpack_from('<I',report,32)[0]==99
+
+
 def check_restart(symbols,segment,store,card):
     def restart(pages):
         trial=Player(symbols,segment)
@@ -270,6 +307,7 @@ def check(symbols,segment):
     from tests import native_i2c
     i2c = native_i2c.check(lambda: Player(symbols, segment))
     faults(symbols,segment)
+    journal_samples(symbols,segment)
     p=Player(symbols,segment)
     card,_=fixture(False)
     p.start(card)

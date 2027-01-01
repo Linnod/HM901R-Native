@@ -255,7 +255,7 @@ def main():
     upload = subs.add_parser("ota")
     upload.add_argument("file", type=Path)
     upload.add_argument("--build", type=Path, help="Verify a local checks.json before naming a release")
-    subs.add_parser("diagnostics").add_argument("source", type=int, choices=range(3), default=0, nargs="?")
+    subs.add_parser("diagnostics").add_argument("source", type=int, choices=range(4), default=0, nargs="?")
     args = parser.parse_args()
     if args.chunk is None:
         args.chunk = 8192 if args.action == "ota" else 639

@@ -24,7 +24,7 @@ def check(client, events, slot):
 
     for name, args in (
         ('SET_DAC_MODE', (3,)), ('SET_VOLUME', (65,)), ('SET_REPEAT', (3,)), ('SET_OUTPUT', (4,)),
-        ('SET_GAIN', (2,)), ('SET_SLEEP', (86401,)), ('GET_DIAGNOSTICS', (3,)),
+        ('SET_GAIN', (2,)), ('SET_SLEEP', (86401,)), ('GET_DIAGNOSTICS', (4,)),
         ('SET_LED_SETTINGS', (3,1,1,True,True,2)), ('SET_LED_SETTINGS', (1,3,1,True,True,2)),
         ('SET_LED_SETTINGS', (1,1,3,True,True,2)), ('SET_LED_SETTINGS', (1,1,1,True,True,4)),
         ('SET_BUTTONS', (1, 2, 3, 4, 5, 6, 7, 8, 15)),

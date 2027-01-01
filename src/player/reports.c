@@ -5,6 +5,7 @@
 #include "player_data.h"
 #include "../library/library.h"
 #include "reports.h"
+#include "history.h"
 
 #include "../sys/journal_format.h"
 
@@ -15,10 +16,14 @@ BYTE *diagnostics(void) { return usb_services.write_bank[0]; }
 _Static_assert(4+32*512<=LOCAL_REPLY_BYTES,"fault report bank");
 _Static_assert(4+128+9*512+544*16<=LOCAL_REPLY_BYTES,"session report bank");
 enum { HEADS=16, COUNT=JOURNAL_SECTORS-HEADS };
+static int journal_page_crc_valid(const JournalPage *p)
+{
+    return p->magic==J_MAGIC && p->checksum==~ieee_crc32_update(~0u,p,508);
+}
+
 static int journal_valid(const JournalPage *p)
 {
-    return p->magic==J_MAGIC && p->installation==handoff[4] &&
-           p->checksum==~ieee_crc32_update(~0u,p,508);
+    return p->installation==handoff[4] && journal_page_crc_valid(p);
 }
 
 static int journal_head(JournalPage *p,unsigned *latest,unsigned *fault)
@@ -38,7 +43,24 @@ static int journal_head(JournalPage *p,unsigned *latest,unsigned *fault)
 static int journal_owned(unsigned sector,JournalPage *scratch)
 {
     return !native_read(sector,1,scratch) &&
-        (blank_page((const unsigned *)scratch) || journal_valid(scratch));
+        (blank_page((const unsigned *)scratch) || journal_page_crc_valid(scratch));
+}
+
+static int journal_append(JournalPage *p,JournalPage *scratch,unsigned is_fault)
+{
+    unsigned latest,fault;
+    if (journal_head(scratch,&latest,&fault) || latest==~0u) return -1;
+    unsigned seq=latest+1, data=JOURNAL_BASE+HEADS+latest%COUNT, index=JOURNAL_BASE+seq%HEADS;
+    if (!journal_owned(data,scratch) || !journal_owned(index,scratch)) return -1;
+    unsigned prev_fault=(fault && seq-fault<COUNT) ? fault : 0;
+    p->seq=seq;
+    p->fault=is_fault ? prev_fault : 0;
+    p->checksum=~ieee_crc32_update(~0u,p,508);
+    if (native_journal_write(data,p)) return -1;
+    p->kind=J_INDEX;
+    p->fault=is_fault ? seq : prev_fault;
+    p->checksum=~ieee_crc32_update(~0u,p,508);
+    return native_journal_write(index,p);
 }
 
 // Never access a card or eMMC in the exception handler. On a warm boot
@@ -49,19 +71,33 @@ __attribute__((noinline)) void archive_fault(void)
     JournalPage *retained=(JournalPage *)NATIVE_RETAIN;
     if (retained->kind!=J_FAULT || !handoff[4] || !journal_valid(retained)) return;
     JournalPage *p=(JournalPage *)diagnostics(), *scratch=p+1;
-    unsigned latest,fault;
-    if (journal_head(scratch,&latest,&fault) || latest==~0u) return;
-    unsigned seq=latest+1, data=JOURNAL_BASE+HEADS+latest%COUNT, index=JOURNAL_BASE+seq%HEADS;
-    if (!journal_owned(data,scratch) || !journal_owned(index,scratch)) return;
     *p=*retained;
-    p->seq=seq;
-    p->fault=seq-fault<COUNT ? fault : 0;
-    p->checksum=~ieee_crc32_update(~0u,p,508);
-    if (native_journal_write(data,p)) return;
-    p->kind=J_INDEX;
-    p->fault=seq;
-    p->checksum=~ieee_crc32_update(~0u,p,508);
-    if (!native_journal_write(index,p)) retained->magic=0;
+    if (!journal_append(p,scratch,1)) retained->magic=0;
+}
+
+// Persist each full 24-event batch from the foreground when storage is ready
+// and playback is idle or buffered. Uses its own scratch so BT streams stay intact.
+static JournalPage sample_buf[2];
+static unsigned last_journal_ms, journal_err_logged;
+__attribute__((noinline)) void journal_poll(unsigned now)
+{
+    if (!handoff[4] || !native_storage_ready()) return;
+    // Skip initial boot/mount turns and throttle burst writes.
+    if (!last_journal_ms) { last_journal_ms=now ? now : 1; return; }
+    if (now-last_journal_ms<5000) return;
+    unsigned flags=history_flags();
+    if (!(flags&(HISTORY_IDLE|HISTORY_BUFFERED))) return;
+    JournalPage *p=&sample_buf[0], *scratch=&sample_buf[1];
+    int end=native_journal_sample(p,history_utc(now),now);
+    if (end<=0) return;
+    last_journal_ms=now ? now : 1;
+    if (!journal_append(p,scratch,0)) {
+        journal_err_logged=0;
+        native_journal_committed((unsigned)end);
+    } else if (!journal_err_logged) {
+        journal_err_logged=1;
+        native_log(EV_STORAGE,6,scratch->installation ? scratch->installation : scratch->magic);
+    }
 }
 
 static int crash_report(BYTE *dst)
@@ -74,6 +110,22 @@ static int crash_report(BYTE *dst)
             p->seq!=fault || !journal_valid(p) || p->kind!=J_FAULT || p->fault>=fault) return -1;
         fault=p->fault;
         p++; n++;
+    }
+    return n*512;
+}
+
+static int sample_report(BYTE *dst)
+{
+    JournalPage *p=(JournalPage *)(dst+4);
+    unsigned latest,fault,n=0;
+    if (journal_head(p,&latest,&fault)) return -1;
+    unsigned seq=latest, scanned=0;
+    while (seq && scanned<COUNT && n<32) {
+        if (native_read(JOURNAL_BASE+HEADS+(seq-1)%COUNT,1,p)) return -1;
+        if (p->seq!=seq || !journal_valid(p)) break;
+        if (p->kind==J_SAMPLE) { p++; n++; }
+        seq--;
+        scanned++;
     }
     return n*512;
 }
@@ -98,9 +150,10 @@ static int session_report(BYTE *p,unsigned previous)
 
 void diagnostic_command(unsigned source)
 {
-    if (source>2) { api_result(API_INVALID,0,0); return; }
+    if (source>3) { api_result(API_INVALID,0,0); return; }
     BYTE *data=diagnostics();
-    int n=source==2 ? crash_report(data) : session_report(data+4,source);
+    int n=source==3 ? sample_report(data) :
+          source==2 ? crash_report(data) : session_report(data+4,source);
     if (n<0) { api_result(API_ERROR,0,0); return; }
     memcpy(data,&n,4);
     api_stream(n+4);

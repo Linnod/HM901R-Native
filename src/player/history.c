@@ -85,6 +85,13 @@ static u32 uptime(Journal *j,unsigned now)
     return j->sec+(now-j->last_ms)/1000;
 }
 
+unsigned history_utc(unsigned now)
+{
+    if (!rtc.source) return 0;
+    u32 utc=rtc.boot+uptime(&history,now);
+    return (utc>=rtc.boot && utc<UTC_END) ? utc : 0;
+}
+
 static int timer_ready(void)
 {
     int ready=gauge_word(MAX_FSTAT);

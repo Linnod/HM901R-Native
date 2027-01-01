@@ -27,7 +27,7 @@ typedef struct {
     Event events[LOG_SIZE];
 } History;
 static volatile word head;
-static word incident, active, seen, live_token, live_sid, live_count;
+static word incident, active, seen, live_token, live_sid, live_count, flushed_head;
 enum { KEY_COUNT=472+USB_STAGE_COUNT, KEY_PART=180, LOG_MAGIC=0x35474f4c };
 typedef struct __attribute__((packed)) { word tag, tick; uint16_t code; word detail; } KeyRecord;
 typedef struct {
@@ -43,7 +43,8 @@ typedef struct {
 _Static_assert(KEY_COUNT<=544 && KEY_PART+(KEY_COUNT+7)/8<=256,"KEY1 exceeds the live protocol");
 static LogSession current_log __attribute__((section(".pmu")));
 static LogSession previous_log __attribute__((section(".pmu")));
-static LogSession frozen __attribute__((section(".pmu")));
+static LogSession *frozen_src;
+static JournalPage frozen_pinned, frozen_info;
 static word logging, frozen_pin;
 static int valid_log(const LogSession *s)
 {
@@ -76,6 +77,7 @@ void start_log(void)
     current_log.info.slot=BOOT[1];
     __asm__ volatile("dsb" ::: "memory");
     current_log.magic=LOG_MAGIC;
+    flushed_head=0;
     logging=1;
 }
 
@@ -233,8 +235,27 @@ void native_error(word op, int failed)
     save_warm();
 }
 
-// JOURNAL (0,128) freezes the current session, (0,127) the previous one. Subsequent 128-byte
-// fragments carry the returned token. No disk reads and no mutable cursor.
+int native_journal_sample(void *out, unsigned utc, unsigned uptime_ms)
+{
+    if (!logging || !out) return 0;
+    word cur=head;
+    if (cur-flushed_head<PAGE_EVENTS) return 0;
+    if (cur-flushed_head>LOG_SIZE) flushed_head=cur-LOG_SIZE;
+    word end=flushed_head+PAGE_EVENTS;
+    JournalPage *p=(JournalPage *)out;
+    snapshot(p,J_SAMPLE,end,PAGE_EVENTS);
+    p->exception=utc;
+    p->sp=uptime_ms;
+    return (int)end;
+}
+
+void native_journal_committed(unsigned end)
+{
+    if (end>flushed_head && end<=head) flushed_head=end;
+}
+
+// JOURNAL (0,128) freezes the current session metadata, (0,127) the previous one.
+// Subsequent 128-byte fragments carry the returned token. No disk reads and no mutable cursor.
 unsigned native_live(unsigned sid, unsigned token, unsigned part, uint8_t *out)
 {
     JournalPage page;
@@ -242,31 +263,33 @@ unsigned native_live(unsigned sid, unsigned token, unsigned part, uint8_t *out)
     if (!token && (part==127 || part==128)) {
         LogSession *src=part==127 ? &previous_log : &current_log;
         if (!valid_log(src)) return 0;
-        frozen=*src;
-        word end=frozen.info.head, n=end<LOG_SIZE ? end : LOG_SIZE;
+        frozen_src=src;
+        frozen_info=src->info;
+        frozen_pinned=src->pinned;
+        word end=frozen_info.head, n=end<LOG_SIZE ? end : LOG_SIZE;
         word lost=end-n;
-        if (part==128) snapshot(&frozen.info,J_WARM,end,0);
-        frozen.info.lost=lost;
+        if (part==128) snapshot(&frozen_info,J_WARM,end,0);
+        frozen_info.lost=lost;
         live_sid=sid;
         if (!++live_token) ++live_token;
-        frozen_pin=frozen.pinned.magic==J_MAGIC && frozen.pinned.head<=lost;
+        frozen_pin=frozen_pinned.magic==J_MAGIC && frozen_pinned.head<=lost;
         live_count=frozen_pin+(n+PAGE_EVENTS-1)/PAGE_EVENTS;
         key_count=0;
         for (word i=0;i<KEY_COUNT;i++)
-            if (frozen.keys[i].tag) ++key_count;
+            if (src->keys[i].tag) ++key_count;
         word info[]={0x314c344e,live_token,live_count,end,lost,0x3159454b,key_count};
         for (word i=0;i<128;i++) out[i]=i<sizeof info ? ((uint8_t *)info)[i] : 0;
         return 1;
     }
-    if (part>=KEY_PART && token && token==live_token && sid==live_sid) {
+    if (part>=KEY_PART && token && token==live_token && sid==live_sid && frozen_src) {
         word start=(part-KEY_PART)*8;
         if (start>=key_count) return 0;
         for (word i=0;i<128;i++) out[i]=0;
         word seen_keys=0, copied=0;
         for (word i=0;i<KEY_COUNT && copied<8;i++) {
-            if (!frozen.keys[i].tag) continue;
+            if (!frozen_src->keys[i].tag) continue;
             if (seen_keys++<start) continue;
-            KeyRecord *k=&frozen.keys[i];
+            KeyRecord *k=&frozen_src->keys[i];
             word record[]={k->tag,k->tick,k->code|65536,k->detail};
             const uint8_t *src=(const uint8_t *)&record;
             for (word j=0;j<16;j++) out[copied*16+j]=src[j];
@@ -275,10 +298,10 @@ unsigned native_live(unsigned sid, unsigned token, unsigned part, uint8_t *out)
         return copied ? 1 : 0;
     }
     word index=(part-129)/4;
-    if (part<129 || !token || sid!=live_sid || token!=live_token || index>=live_count) return 0;
+    if (part<129 || !token || sid!=live_sid || token!=live_token || !frozen_src || index>=live_count) return 0;
     JournalPage *p;
     if (frozen_pin && !index) {
-        p=&frozen.pinned;
+        p=&frozen_pinned;
         if (!p->seq) {
             p->seq=1;
             p->checksum=page_crc(p);
@@ -286,17 +309,17 @@ unsigned native_live(unsigned sid, unsigned token, unsigned part, uint8_t *out)
     } else {
         p=&page;
         word pi=index-frozen_pin;
-        word n=frozen.info.head-frozen.info.lost;
+        word n=frozen_info.head-frozen_info.lost;
         word off=pi*PAGE_EVENTS;
         word take=n-off;
         if (take>PAGE_EVENTS) take=PAGE_EVENTS;
-        *p=frozen.info;
+        *p=frozen_info;
         for (word i=0;i<PAGE_EVENTS-take;i++)
             for (word j=0;j<4;j++) p->events[i][j]=0;
-        p->head=frozen.info.lost+off+take;
-        p->lost=frozen.info.lost;
+        p->head=frozen_info.lost+off+take;
+        p->lost=frozen_info.lost;
         p->seq=index+1;
-        export_events(p,&frozen.ring,take);
+        export_events(p,&frozen_src->ring,take);
         p->checksum=page_crc(p);
     }
     uint8_t *src=(uint8_t *)p+128*((part-129)%4);

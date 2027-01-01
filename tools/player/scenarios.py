@@ -17,10 +17,11 @@ def report(source, raw, *, build=None):
     from tools.diagnostics import journal
     if not raw:
         return {}
-    if source == 2:
-        check(len(raw) % 512 == 0 and len(raw) <= 32*512, "Invalid crash list size")
+    if source in (2, 3):
+        expected = "fault" if source == 2 else "checkpoint"
+        check(len(raw) % 512 == 0 and len(raw) <= 32*512, "Invalid journal list size")
         pages = [journal.decode(raw[i:i+512], build=build) for i in range(0, len(raw), 512)]
-        check(all(p["kind"] == "fault" for p in pages), "Expected crash records")
+        check(all(p["kind"] == expected for p in pages), f"Expected {expected} records")
         return {"pages": pages}
     check(len(raw) >= 128, "Short session report")
     magic, token, pages, end, lost, marker, count = struct.unpack_from("<7I", raw)
