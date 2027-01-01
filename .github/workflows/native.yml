@@ -20,13 +20,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
 
+      - name: Cache pinned downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            tmp/*.whl
+            tmp/ff16.zip
+            tmp/ff16p1.diff
+            tmp/ff16p2.diff
+          key: native-downloads-${{ runner.os }}-${{ hashFiles('tools/build/build.py', 'tools/build/compiler.py', 'tools/diagnostics/fatfs.py') }}
+
       # Invoke the same builder as build.cmd with the interpreter selected above.
-      - name: Build Native and run ARM tests without Stock
-        run: python -B -I -u -X utf8 tools/build/native.py --player --tests full
+      - name: Build Native and run tests without Stock
+        env:
+          NATIVE_DIFF_BASE: ${{ github.event.pull_request.base.sha || (github.event_name == 'push' && github.ref_type == 'branch' && github.event.before) || '' }}
+        run: python -B -I -u -X utf8 tools/build/native.py --player --tests ci
 
       - name: Verify the tested image
         shell: pwsh
@@ -40,12 +53,6 @@ jobs:
           if ($hash -ne $app.sha256) { throw 'Native image differs from the accepted package.' }
           "Native $($app.name) / CRC $($app.crc.ToString('X8')) / $($app.packet_bytes) bytes" >> $env:GITHUB_STEP_SUMMARY
           "SHA-256 $hash" >> $env:GITHUB_STEP_SUMMARY
-
-      - name: Check indexed MP3 and AAC seeks
-        run: python -B -I -u -X utf8 tests/seek_pcm.py
-
-      - name: Check MP3 seek accuracy and PCM hashes
-        run: python -B -I -u -X utf8 tests/mp3_compare.py
 
       - name: Package Native sources and license notices
         run: python -B -I -u -X utf8 tools/build/release.py

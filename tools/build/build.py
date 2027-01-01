@@ -1,8 +1,14 @@
 """Reference image integrity, Stock envelopes and pinned emulator dependencies."""
 
 import hashlib
+import http.client
+import shutil
+import ssl
 import sys
 import tempfile
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 if sys.version_info < (3, 11):
@@ -121,3 +127,31 @@ def emulator_deps():
               '6f06fdb6a9ed32b2f7cd9c036b92d5324112c3ef7080f2c71efc367d40dd/capstone-5.0.9-py3-none-win_amd64.whl',
               '732cedbbb56d42e723f14d7af6387f1454194a820b4b96b56d1e53f865ef85d0', 'capstone')
     return local
+
+
+def download(url, output):
+    """Restart interrupted transfers in staging. Callers verify SHA-256 before caching."""
+    delays = (2, 5, 10)
+    for attempt in range(1, len(delays) + 2):
+        print(f'Downloading {url} (attempt {attempt}/{len(delays)+1})', flush=True)
+        output.seek(0)
+        output.truncate()
+        try:
+            with urllib.request.urlopen(url, timeout=90) as response:
+                size = response.headers.get('Content-Length')
+                shutil.copyfileobj(response, output)
+                if size is not None and output.tell() < int(size):
+                    raise ConnectionError(f'Incomplete download ({output.tell()}/{size} bytes)')
+            return
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.IncompleteRead) as exc:
+            if isinstance(exc, urllib.error.HTTPError):
+                exc.close()
+                if exc.code not in (408, 429, 500, 502, 503, 504):
+                    raise
+            if isinstance(getattr(exc, 'reason', None), ssl.SSLError):
+                raise
+            if attempt > len(delays):
+                raise OSError(f'Failed to download {url} after {attempt} attempts: {exc}') from exc
+            delay = delays[attempt-1]
+            print(f'{exc}. Retrying in {delay}s', flush=True)
+            time.sleep(delay)

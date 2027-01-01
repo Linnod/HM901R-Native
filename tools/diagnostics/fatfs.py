@@ -1,12 +1,12 @@
 """Build and measure read-only FatFs for Cortex-M3. PC only, no firmware inputs."""
 from hashlib import sha256
+from io import BytesIO
 import json
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
-import urllib.request
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -33,8 +33,9 @@ def fetch(relative):
     if path.is_file():
         data = path.read_bytes()
     else:
-        with urllib.request.urlopen(BASE + relative, timeout=90) as response:
-            data = response.read()
+        output = BytesIO()
+        build.download(BASE + relative, output)
+        data = output.getvalue()
     if sha256(data).hexdigest() != INPUTS[relative]:
         raise ValueError(f'SHA-256 mismatch for {path.name}')
     if not path.is_file():

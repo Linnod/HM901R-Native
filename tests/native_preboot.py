@@ -3,7 +3,7 @@ from hashlib import sha256
 import json
 from struct import pack_into, unpack_from
 
-from tests.groups import Timings, select
+from tests.groups import Timings, check_seek, select
 from tests.card_recovery import installer_faults, replay
 from tests.catalog_ota import BOOT, Disk, GREEN, RED, arm, boot, uc
 from tests.native_ota import CODE, TEXT
@@ -328,6 +328,9 @@ def check_application(folder, image, sym, disk, base_packet, groups, timings):
                     player[keys.get(name, name)] = run()
     if player:
         native['player_api'] = player
+    if 'seek' in groups:
+        with timings.measure('seek'):
+            timings.seek_seconds = check_seek()
     for name in ('boot', 'integration'):
         if name in groups:
             with timings.measure(name):
@@ -409,7 +412,7 @@ def check_player(folder, *, groups, base_packet=None):
     assert disk.io(wire.START) == root
     result = dict(scope='PC emulation only', mode='installed', preboot=reference.LOADER,
                   reference_sha256=reference.DIGEST, application=native)
-    result.update(groups=list(timings.seconds), seconds=timings.seconds)
+    result.update(timings.report())
     save_result(folder, result, [(reference.ELF.name, loader_raw),
                                  (native['img'], packet), (native['elf'], raw)])
     return packet
@@ -483,7 +486,7 @@ def check(folder=None, *, base_packet=None):
                   preboot=preboot, stock_install_writes=len(writes), stock_install_faults=failures,
                   applications=app, application=native, recovery=replaced,
                   reboot_with_same_installer='installer unlinked, application retained')
-    result.update(groups=list(timings.seconds), seconds=timings.seconds)
+    result.update(timings.report())
     save_result(folder, result, [(preboot['img'], image), (preboot['elf'], loader_raw),
                                  (native['img'], packet), (native['elf'], raw)])
     return stock, image, packet

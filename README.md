@@ -14,7 +14,7 @@ A version alone cannot identify a release. Keep the last working full IMG, ELF a
 Run from the repository root on Windows x64 with Git. The [launcher](tools/python.cmd) looks for Python 3.11+ (`local/python/python.exe`, `py -3` or `python`).
 `--player` uses [pinned Preboot and board responses](tests/native_reference.py) without factory images.
 Other modes require `firmware/stock.img` and verify its size, SHA-256 and CRC against the [manifest](firmware/manifest.toml).
-The first build may download the pinned [compiler](tools/build/compiler.py), [emulator dependencies](tools/build/build.py) and [FatFs sources](tools/diagnostics/fatfs.py).
+The build caches the pinned [compiler](tools/build/compiler.py), [emulator dependencies](tools/build/build.py) and [FatFs sources](tools/diagnostics/fatfs.py). Transient network errors get up to three retries. SHA-256 mismatches stop the build.
 
 Installation and local [release](tools/build/release.py) builds test Preboot. Releases build a trusted Git revision in isolation.
 The ZIP contains three images, instructions, a manifest, SHA-256 sums and Native sources under `source/`.
@@ -129,8 +129,8 @@ Decode a capture offline with `.\journal.cmd --file PATH`. For source lines add 
 [GitHub Actions](.github/workflows/native.yml) builds Release on pushes, pull requests and manual runs. `HM901RFW.IMG` requires installed Preboot ABI 2. Keep `native-source-<commit>.zip`, checks and ELF with it.
 `.\build.cmd --player --tests basic` compiles, links and checks the package. Every [group](tests/native_preboot.py) includes this step once.
 Choose topics together, e.g. `--tests history client`. See `build.cmd --help` for all names. Local checks write `out/check-player/checks.json` with seconds per group and leave the published IMG unchanged.
-Add `boot` (default without `--tests`) to publish after GOOD. `integration` includes startup, playback, USB and A/B rollback. `full` runs every player topic and integration, as in CI.
-For Windows x64 seek changes run `.\tools\python.cmd tests\seek_pcm.py` and `.\tools\python.cmd tests\mp3_compare.py`.
+Add `boot` (default without `--tests`) to publish after GOOD. `integration` includes startup, playback, USB and A/B rollback. `full` and release builds always include all topics and integration.
+`--tests seek` checks MP3 and AAC seek accuracy and PCM output on Windows x64. On branch pushes and pull requests, `--tests ci` skips only this group when Git confirms no [relevant files](tests/groups.py) changed. Tags and manual runs use full coverage.
 Use `.\build.cmd --native-preboot` with `firmware/stock.img` for full tests including loader, installation, recovery and shared storage layout. Validate power, sound, charging, radio and physical recovery on hardware separately.
 Optional boot profiling and migration tests require matching local images and ELF files from the builds being compared.
 

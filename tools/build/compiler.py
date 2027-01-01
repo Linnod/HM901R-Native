@@ -3,12 +3,12 @@ import hashlib
 import importlib.util
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
-import urllib.request
 from zipfile import ZipFile, BadZipFile
+
+from tools.build import build
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -23,9 +23,8 @@ def wheel(name, url, expected, package):
         stage = Path(directory)
         path = cache if cache.is_file() else stage/cache.name
         if path != cache:
-            print(f'Downloading {name}…', flush=True)
-            with urllib.request.urlopen(url, timeout=90) as src, path.open('wb') as dst:
-                shutil.copyfileobj(src, dst)
+            with path.open('wb') as dst:
+                build.download(url, dst)
         with path.open('rb') as src:
             if hashlib.file_digest(src, 'sha256').hexdigest() != expected:
                 raise ValueError(f'SHA-256 mismatch for {name}. Check {cache}')

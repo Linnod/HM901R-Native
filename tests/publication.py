@@ -1,7 +1,7 @@
 """Exercise build output handling on a temporary filesystem, without compiling or flashing."""
 from contextlib import redirect_stdout
 from hashlib import sha256
-from io import StringIO
+from io import BytesIO, StringIO
 import json
 from pathlib import Path
 import shutil
@@ -11,15 +11,60 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError, URLError
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT/'local')]
-from tests import native_preboot, native_reference
+from tests import groups, native_preboot, native_reference
 from tests.native_ota import CODE, TEXT
 from tools import full_ota as wire
 from tools.build import build, native, release
 from tools.build.versions import TARGET, PREBOOT, PREBOOT_NAME, NATIVE_NAME
+
+
+class Downloads(unittest.TestCase):
+    url = 'https://example.invalid/dependency'
+
+    def setUp(self):
+        self.open = self.enterContext(patch('urllib.request.urlopen'))
+        self.sleep = self.enterContext(patch('time.sleep'))
+        self.enterContext(redirect_stdout(StringIO()))
+
+    def response(self, data, size):
+        stream = BytesIO(data)
+        stream.headers = {'Content-Length': str(size)}
+        return stream
+
+    def test_retry_replaces_partial_data(self):
+        self.open.side_effect = [URLError(TimeoutError()), self.response(b'partial', 10),
+                                 HTTPError(self.url, 503, 'unavailable', {}, None), self.response(b'ok', 2)]
+        output = BytesIO()
+        build.download(self.url, output)
+        self.assertEqual(output.getvalue(), b'ok')
+        self.assertEqual(self.sleep.call_count, 3)
+
+    def test_retry_limit(self):
+        self.open.side_effect = TimeoutError()
+        with self.assertRaisesRegex(OSError, 'after 4 attempts'):
+            build.download(self.url, BytesIO())
+        self.assertEqual(self.open.call_count, 4)
+        self.assertEqual(self.sleep.call_count, 3)
+
+    def test_permanent_failure(self):
+        self.open.side_effect = HTTPError(self.url, 404, 'missing', {}, None)
+        with self.assertRaises(HTTPError):
+            build.download(self.url, BytesIO())
+        self.sleep.assert_not_called()
+
+    def test_bad_digest_never_cached(self):
+        from tools.diagnostics import fatfs
+        self.open.return_value = self.response(b'wrong', 5)
+        with tempfile.TemporaryDirectory(dir=ROOT/'tmp') as tmp, patch.object(fatfs, 'ROOT', Path(tmp)):
+            with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
+                fatfs.fetch('arc/ff16.zip')
+            self.assertFalse((Path(tmp)/'tmp/ff16.zip').exists())
+        self.open.assert_called_once()
 
 
 class Publication(unittest.TestCase):
@@ -99,6 +144,33 @@ assert 'knowledge' not in sys.modules
         self.assertEqual(native.select(['history', 'client']), {'basic', 'history', 'client'})
         self.assertEqual(native.select(['history', 'integration', 'boot']), {'basic', 'history', 'integration'})
         self.assertEqual(native.select(['full']), {'basic', 'integration', *native.TOPICS})
+        self.assertIn('seek', native.select(['full']))
+        self.assertEqual(native.select(['seek']), {'basic', 'seek'})
+
+    def test_seek_inputs(self):
+        for path in ('src/player/history.c', 'src/decoders/flac.h', 'src/audio/output.inc', 'README.md'):
+            self.assertFalse(groups.affects_seek(path), path)
+        for path in ('src/decoders/mp3.h', 'src/decoders/mp3/libmad/frame.c',
+                     'src/decoders/aac/host_overlay.c', 'src/decoders/wma/lib/mdct.c',
+                     'src/audio/software.inc', 'src/media/fat_stream.inc', 'src/media/music_file.h',
+                     'tests/seek_pcm.py', 'tests/mp3_compare.py', 'tests/fixtures/mp3-seek.json',
+                     'tests/fixtures/mp3-vbr.mp3', 'tests/fixtures/pulse.aac'):
+            self.assertTrue(groups.affects_seek(path), path)
+
+    def test_ci_selection(self):
+        full = native.select(['full'])
+        with patch.object(groups.os, 'environ', {'NATIVE_DIFF_BASE': 'a'*40}), patch.object(
+                subprocess, 'check_output', return_value=b'src/player/history.c\0README.md\0') as diff:
+            self.assertEqual(native.select(['ci']), full - {'seek'})
+            self.assertIn('--no-renames', diff.call_args.args[0])
+            self.assertIn('a'*40, diff.call_args.args[0])
+            diff.return_value += b'src/decoders/mp3.h\0'
+            self.assertEqual(native.select(['ci']), full)
+            diff.side_effect = subprocess.CalledProcessError(128, 'git')
+            self.assertEqual(native.select(['ci']), full)
+        for base in ('', '0'*40, 'invalid'):
+            with patch.object(groups.os, 'environ', {'NATIVE_DIFF_BASE': base}):
+                self.assertEqual(native.select(['ci']), full)
 
     def test_local_checks_preserve_delivery(self):
         native.run(self.args)

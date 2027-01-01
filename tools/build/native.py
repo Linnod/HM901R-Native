@@ -92,6 +92,7 @@ def publish_player(accepted, packet, checks):
     # Different debug paths, commits or exact bases must not displace earlier evidence.
     record = dict(checks, application=dict(app, img=IMG))
     timings = record.pop('seconds', {})
+    seek_seconds = record.pop('seek_seconds', None)
     loader = record['preboot']
     evidence = (json.dumps(record, indent=2)+'\n').encode()
     saved = archive/sha256(evidence).hexdigest()
@@ -107,6 +108,8 @@ def publish_player(accepted, packet, checks):
                                    sha256=app['sha256'], elf_sha256=app['elf_sha256'],
                                    elf=(relative/app['elf']).as_posix(), packet_bytes=len(packet)))
     report['seconds'] = timings
+    if seek_seconds is not None:
+        report['seek_seconds'] = seek_seconds
     publish(root/IMG, packet)
     publish_report(root, report)
     print(root/IMG, report)
@@ -199,7 +202,7 @@ def main():
     mode.add_argument('--native-preboot', action='store_true', help='Also verify Stock installation and recovery without publication')
     mode.add_argument('--release', metavar='REV', help='Build and package a trusted Git revision in isolation')
     parser.add_argument('--native-base', type=Path, help='Also emulate an update from this exact full Native IMG')
-    parser.add_argument('--tests', nargs='+', choices=['basic', *TOPICS, 'boot', 'integration', 'full'],
+    parser.add_argument('--tests', nargs='+', choices=['basic', *TOPICS, 'boot', 'integration', 'full', 'ci'],
                         help='Player groups. Basic is implicit. Only boot (default), integration or full publish an IMG.')
     args = parser.parse_args()
     if args.tests and not args.player:
