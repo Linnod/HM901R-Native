@@ -441,6 +441,6 @@ def check(symbols,segment):
     p.step()
     assert not state()['playback'] and not state()['track_id'] and queue()==empty
     assert p.changed()[-1]==dict(total=0,cursor=0)
-    assert p.events[-1]==b'\x8a'+bytes(5)
+    assert p.events[-1]==b'\x8a'+bytes(6)
     return dict(ranges=len(many), shuffle_order=shuffled, restored_ms=old['position_ms'], card_removed=True,
                 shuffled_page_reads=reads,i2c=i2c)

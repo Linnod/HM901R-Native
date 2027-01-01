@@ -217,6 +217,14 @@ def native_event(n, ms, code, detail):
             e.update(reason=dict(enumerate('unknown io bad_crc no_copy limit folder changed busy'.split())).get(detail))
         else:
             e.update(tracks=detail)
+    elif name=='card' and arg==2:
+        code_ff = detail & 255
+        reason = (detail >> 8) & 255
+        param = (detail >> 16) & 255
+        e.update(mount_reason={0:'f_mount',1:'already_mounted',2:'unsupported_fs',
+                               3:'unsupported_exfat_cluster',4:'unsupported_sector_size',
+                               5:'ntfs_detected'}.get(reason,f'reason_{reason}'),
+                 fresult=code_ff,mount_param=param)
     elif name=='catalog_time':
         e.update(duration_ms=detail)
     elif name=='play_error':

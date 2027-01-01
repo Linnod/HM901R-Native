@@ -53,8 +53,8 @@ REPLY = {
     "SET_TIME": ("I", "utc"),
     "GET_BATTERY_HISTORY_INFO": ("IIIIQQIII", "phase error installation_id failed_sweeps curve health pending commits max_write_us"),
     "GET_DEVICE_INFO": ("IIHI", "device_id firmware_version api_version firmware_crc"),
-    "GET_STATE": ("BIIBBB??BB??BIB", "playback track_id position_ms volume gain output hold shuffle "
-                  "repeat battery charging charging_enabled card library_version library_stage"),
+    "GET_STATE": ("BIIBBB??BB??BIBB", "playback track_id position_ms volume gain output hold shuffle "
+                  "repeat battery charging charging_enabled card library_version library_stage card_error"),
     "GET_BATTERY": ("HHHHhhHHHHHhHHHHHHHHHhHHH", "rep_soc vf_soc voltage avg_voltage current avg_current "
                     "remaining_capacity full_capacity design_capacity nominal_capacity cycles temperature "
                     "time_to_empty time_to_full fstat status qh full_soc_threshold charge_term_current "
@@ -80,7 +80,7 @@ EVENTS = {
     "BATTERY_CHANGED": ("B?", "battery charging"),
     "CHARGING_ENABLED_CHANGED": SETTINGS["CHARGING"],
     "HOLD_CHANGED": ("?", "enabled"),
-    "CARD_CHANGED": ("BI", "card library_version"),
+    "CARD_CHANGED": ("BIB", "card library_version card_error"),
     "LIBRARY_PROGRESS": ("BIII", "stage folder_count track_count processed"),
     "LIBRARY_CHANGED": ("I", "library_version"),
     "PLAYBACK_ERROR": ("II", "track_id queue_index"),
@@ -176,6 +176,7 @@ def validate(name, data):
         check(data["library_version"] and data.get("size", 1), "Empty library version or stream")
     if name in ("GET_STATE", "CARD_CHANGED"):
         check(data["card"] == 1 or not data["library_version"], "Library without a mounted card")
+        check(data["card"] == 2 or not data["card_error"], "Card error without an unreadable card")
     if name == "GET_SYSTEM_STATS":
         check(data["bb_load"] <= 100 or data["bb_load"] == 255, "Invalid BB load")
         check(data["stack_used"] <= data["stack_peak"], "Invalid stack statistics")

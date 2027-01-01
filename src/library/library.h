@@ -12,6 +12,7 @@ void unmount_card(void);
 
 // The foreground owns FatFs and the application eMMC controller.
 unsigned library_card(void);
+unsigned library_card_error(void);
 unsigned library_version(void);
 unsigned library_count(void);
 unsigned library_stage(void);

@@ -140,19 +140,22 @@ class Api(unittest.TestCase):
         self.assertEqual(api.request("SET_PLAYBACK_SETTINGS", *args["SET_PLAYBACK_SETTINGS"]), b"\x1d\3\n\0\n\1\n\0")
 
     def test_events(self):
-        for i, size in enumerate((9, 6, 2, 2, 2, 2, 2, 3, 2, 2, 6, 14, 5, 9, 9), 128):
+        for i, size in enumerate((9, 6, 2, 2, 2, 2, 2, 3, 2, 2, 7, 14, 5, 9, 9), 128):
             payload = bytes([i, 1]) + bytes(size-2)
             name, _ = api.event(payload)
             self.assertEqual(tuple(api.EVENTS)[i-128], name)
             with self.assertRaises(ProtocolError):
                 api.event(payload[:-1])
         self.assertEqual(api.event(b"\x8e"+pack("<II", 8, 3)), ("QUEUE_CHANGED", dict(total=8, cursor=3)))
-        for payload in (b"", b"\1", b"\x8f", b"\x82\2", b"\x84A", b"\x8e"+pack("<II", 1, 1)):
+        self.assertEqual(api.event(b"\x8a"+pack("<BIB", 2, 0, 5)),
+                         ("CARD_CHANGED", dict(card=2, library_version=0, card_error=5)))
+        for payload in (b"", b"\1", b"\x8f", b"\x82\2", b"\x84A", b"\x8e"+pack("<II", 1, 1),
+                        b"\x8a"+pack("<BIB", 1, 0, 5)):
             with self.assertRaises(ProtocolError):
                 api.event(payload)
 
     def test_replies(self):
-        for name, length in (("GET_DEVICE_INFO", 14), ("GET_STATE", 24), ("GET_SYSTEM_INFO", 30),
+        for name, length in (("GET_DEVICE_INFO", 14), ("GET_STATE", 25), ("GET_SYSTEM_INFO", 30),
                              ("GET_SYSTEM_STATS", 25), ("GET_BATTERY", 50)):
             raw = bytes([api.COMMANDS[name], 0]) + bytes(length)
             api.response(name, raw)
@@ -260,7 +263,7 @@ def replayed_state(twice=False):
         send(packet)
         kind, seq = packet[10:12]
         volume = 0 if seq == 1 or twice else 21
-        data = pack("<BIIBBB??BB??BIB", 0, 0, 0, volume, 0, 1, False, False, 1, 50, False, True, 1, 1, 0)
+        data = pack("<BIIBBB??BB??BIBB", 0, 0, 0, volume, 0, 1, False, False, 1, 50, False, True, 1, 1, 0, 0)
         link.data += frame(seq, 0, message(b"\2\0"+data))
         if kind == COMMAND and not volume:
             link.data += frame(0, 0, message(bytes([0x84, 20+seq])))
@@ -285,7 +288,7 @@ class TransportTests(unittest.TestCase):
                 data = pack("<IIHI", 1, 42, version, 0x89abcdef)
                 link.data += frame(0, 0, message(b"\xff")) + frame(1, 0, message(b"\1\0"+data))
             if packet[11] == 2:
-                link.data += frame(2, 0, message(b"\2\0"+bytes(24))) + frame(0, 0, message(b"\x84\5"))
+                link.data += frame(2, 0, message(b"\2\0"+bytes(25))) + frame(0, 0, message(b"\x84\5"))
         link.sendall = respond
         client.open()
         link.t.listen(.25)
@@ -440,7 +443,7 @@ class TransportTests(unittest.TestCase):
             client._event(raw)
         self.assertEqual([client.state[k] for k in ("shuffle", "repeat", "charging_enabled", "hold")],
                          [True, 2, True, True])
-        client._event(b"\x8a"+bytes(5))
+        client._event(b"\x8a"+bytes(6))
         self.assertEqual((client.position_ms(), client.state["track_id"], client.library_epoch), (0, 0, 1))
 
     def test_u24(self):

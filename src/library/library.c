@@ -14,17 +14,22 @@ int native_fat_sector(unsigned lba)
 {
     return volume.fs_type && lba-volume.fatbase<volume.fsize*volume.n_fats;
 }
+static uint8_t card_error;
 int mount_card(void)
 {
     if (!mounted) {
+        card_error=0;
         native_stage(NS_SD);
         if (!sd_start()) {
+            card_error=6;
             native_log(EV_CARD,1,0);
             return 0;
         }
         native_stage(NS_MOUNT);
         unsigned mount=mount_media(root);
         if (mount) {
+            unsigned reason=(mount>>8)&255;
+            card_error=reason ? (uint8_t)reason : ((mount&255)==FR_NO_FILESYSTEM ? 2 : 6);
             native_failure(EV_CARD,2,mount);
             return 0;
         }
@@ -41,7 +46,7 @@ void unmount_card(void)
     sd_cache(0);
     f_mount(NULL,root,0);
     have_folder=stream.folder=0;
-    mounted=root_cluster=0;
+    mounted=root_cluster=card_error=0;
 }
 
 enum {
@@ -95,6 +100,7 @@ static struct {
 } lib_work;
 
 unsigned library_card(void) { return library.card; }
+unsigned library_card_error(void) { return library.card==2 ? card_error : 0; }
 unsigned library_version(void) { return library.live.info.version; }
 unsigned library_count(void) { return library.live.info.tracks; }
 unsigned library_stage(void) { return rebuild.stage; }
@@ -959,9 +965,10 @@ void library_poll(unsigned now)
         playback_clear();
         card_remount();
         if (retry && library.card==2) return;
-        BYTE data[5];
+        BYTE data[6];
         data[0]=(BYTE)library.card;
         memcpy(data+1,&library.live.info.version,4);
+        data[5]=library.card==2 ? card_error : 0;
         api_event(CARD_CHANGED,data,sizeof data);
     }
 }

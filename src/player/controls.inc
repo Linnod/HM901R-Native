@@ -647,7 +647,7 @@ static void gauge_report(void)
 static void state_report(void)
 {
     unsigned ms=position(),version=library_version();
-    BYTE report[24]={reported_mode()};
+    BYTE report[25]={reported_mode()};
     memcpy(report+1,&songs.id,4);
     memcpy(report+5,&ms,4);
     BYTE fields[]={volume_level,confirmed_gain,output_route(),hold_active(),
@@ -655,7 +655,8 @@ static void state_report(void)
     memcpy(report+9,fields,sizeof fields);
     memcpy(report+19,&version,4);
     report[23]=library_stage();
-    api_result(API_OK,report,24);
+    report[24]=library_card_error();
+    api_result(API_OK,report,sizeof report);
 }
 
 static void gain_step(void)

@@ -458,12 +458,12 @@ def recovery(symbols,segment):
     b.step()
     b.step(1001)
     assert not b.card.reject_burst
-    assert b.events[-2][:2]==b'\x8b\0' and b.events[-1]==b'\x8a\x01'+bytes(4)
+    assert b.events[-2][:2]==b'\x8b\0' and b.events[-1]==b'\x8a\x01'+bytes(5)
     assert unpack_from('<BQQ',b.command(0x20))==(*expected[:2],0)
     b.insert(card)
     b.card.mode = 'replaced'
     b.step(1001)
-    assert b.events[-1]==b'\x8a\x01'+version3[:4]
+    assert b.events[-1]==b'\x8a\x01'+version3[:4]+b'\0'
     assert b.command(0x21)==version3
     assert unpack_from('<BQQ',b.command(0x20))==expected
 
@@ -683,12 +683,12 @@ def check(symbols, segment):
     board.command(0x23)
     board.insert(None)
     board.step()
-    assert board.events[-1]==b'\x8a'+bytes(5)
+    assert board.events[-1]==b'\x8a'+bytes(6)
     board.command(0x20,status=3)
     board.command(0x21,status=3)
     board.insert({})
     board.step()
-    assert board.events[-1]==b'\x8a\x02'+bytes(4)
+    assert board.events[-1]==b'\x8a\x02'+bytes(4)+b'\x02'
     board.command(0x20,status=3)
     count = len(board.events)
     board.step(1001)
@@ -696,7 +696,7 @@ def check(symbols, segment):
     board.insert(card)
     board.card.mode = 'replaced'
     board.step(1001)
-    assert board.events[-1]==b'\x8a\x01'+info[:4]
+    assert board.events[-1]==b'\x8a\x01'+info[:4]+b'\0'
     board.insert(None)
     board.step()
     # Card detection succeeded but initialization failed before CMD7.
@@ -704,18 +704,18 @@ def check(symbols, segment):
     board.card.mode = 'no_probe'
     board.insert(card)
     board.step()
-    assert board.events[-1]==b'\x8a\x02'+bytes(4)
+    assert board.events[-1]==b'\x8a\x02'+bytes(4)+b'\x06'
     count = len(board.events)
     board.step(5001)
     assert len(board.events)==count
     board.card.mode = 'ok'
     board.step(5001)
-    assert board.events[-1]==b'\x8a\x01'+info[:4]
+    assert board.events[-1]==b'\x8a\x01'+info[:4]+b'\0'
     assert board.command(0x21)==info
     board.insert(fixture(False)[0])
     board.card.mode = 'replaced'
     board.step(1001)
-    assert board.events[-1]==b'\x8a\x01'+bytes(4)
+    assert board.events[-1]==b'\x8a\x01'+bytes(5)
     board.command(0x21,status=3)
     board.card.mode = 'ok'
     audio_headers(board)

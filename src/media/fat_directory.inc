@@ -158,17 +158,67 @@ static FRESULT take(BYTE *entry, int exfat)
     return result;
 }
 
+static unsigned diagnose_vbr(const BYTE *b, unsigned result)
+{
+    if (ld_16(b + 510) != 0xAA55)
+        return 0;
+    if (!memcmp(b + 3, "EXFAT   ", 8)) {
+        if (b[108] != 9)
+            return ((unsigned)b[108] << 16) | (4u << 8) | result;
+        if (b[109] >= 16)
+            return ((unsigned)b[109] << 16) | (3u << 8) | result;
+        return 0;
+    }
+    if (!memcmp(b + 3, "NTFS    ", 8))
+        return (5u << 8) | result;
+    if ((b[0] == 0xEB || b[0] == 0xE9) && !memcmp(b + 82, "FAT32   ", 8) && ld_16(b + 11) != 512)
+        return (4u << 8) | result;
+    return 0;
+}
+
+static unsigned diagnose_mount_failure(FRESULT result)
+{
+    if (result != FR_NO_FILESYSTEM)
+        return (unsigned)result;
+    if (disk_read(0, media_staging, 0, 1) != RES_OK)
+        return (unsigned)result;
+    unsigned detail = diagnose_vbr(media_staging, (unsigned)result);
+    if (detail)
+        return detail;
+    if (ld_16(media_staging + 510) != 0xAA55)
+        return (unsigned)result;
+    DWORD parts[4];
+    unsigned count = 0;
+    for (unsigned i = 446; i < 510; i += 16) {
+        BYTE type = media_staging[i + 4];
+        DWORD lba = ld_32(media_staging + i + 8);
+        if (lba && (type == 0x07 || type == 0x0B || type == 0x0C))
+            parts[count++] = lba;
+    }
+    for (unsigned i = 0; i < count; ++i) {
+        if (disk_read(0, media_staging, parts[i], 1) != RES_OK)
+            continue;
+        detail = diagnose_vbr(media_staging, (unsigned)result);
+        if (detail)
+            return detail;
+    }
+    return (unsigned)result;
+}
+
 static unsigned mount_media(const TCHAR *path)
 {
-    if (mounted || f_mount(&volume, path, 1) != FR_OK)
-        return FS_ERROR;
+    if (mounted)
+        return (1u << 8) | 0xFEu;
+    FRESULT result = f_mount(&volume, path, 1);
+    if (result != FR_OK)
+        return diagnose_mount_failure(result);
     if (volume.fs_type == FS_EXFAT)
         root_cluster = FAT_LIST_ROOT;
     else if (volume.fs_type == FS_FAT32 && volume.dirbase >= 2 &&
              volume.dirbase < volume.n_fatent)
         root_cluster = volume.dirbase;
     else
-        return FS_ERROR;
+        return ((unsigned)volume.fs_type << 16) | (2u << 8) | 0xFFu;
     fs_volume_capture();
     mounted = 1;
     return FS_OK;
