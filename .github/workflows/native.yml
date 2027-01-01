@@ -54,6 +54,9 @@ jobs:
           "Native $($app.name) / CRC $($app.crc.ToString('X8')) / $($app.packet_bytes) bytes" >> $env:GITHUB_STEP_SUMMARY
           "SHA-256 $hash" >> $env:GITHUB_STEP_SUMMARY
 
+      - name: Verify Preboot patch recipe
+        run: python -B -I -u -X utf8 tools/build/preboot_patch.py --check
+
       - name: Package Native sources and license notices
         run: python -B -I -u -X utf8 tools/build/release.py
 
