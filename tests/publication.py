@@ -38,7 +38,7 @@ class Publication(unittest.TestCase):
         self.deps = self.enterContext(patch.object(build, 'emulator_deps'))
         self.full = self.enterContext(patch.object(native_preboot, 'check', side_effect=self.candidate))
         self.accept = self.enterContext(patch.object(native_preboot, 'check_player', side_effect=self.player_candidate))
-        self.args = SimpleNamespace(player=True, native_install=False, native_base=None)
+        self.args = SimpleNamespace(tests=None, player=True, native_install=False, native_base=None)
         self.player = self.out/'player'
         self.image = self.player/native.IMG
         self.marker = self.player/'checks.json'
@@ -50,11 +50,11 @@ class Publication(unittest.TestCase):
                            preboot=dict(name=PREBOOT_NAME, version=PREBOOT, identity=77,
                                         img='loader.bin', elf='loader.elf', sha256=sha256(b'boot').hexdigest(),
                                         elf_sha256=sha256(b'ELF loader').hexdigest()),
-                           application=dict(name=NATIVE_NAME, version=TARGET, crc=self.crc,
+                           application=dict(confirmed=True, name=NATIVE_NAME, version=TARGET, crc=self.crc,
                                             img='app.bin', elf='app.elf', sha256=sha256(self.packet).hexdigest(),
                                             elf_sha256=sha256(self.elf).hexdigest()))
 
-    def player_candidate(self, folder, *, base_packet):
+    def player_candidate(self, folder, *, base_packet, groups):
         checks = dict(scope='test', application=self.checks['application'], mode='installed',
                       preboot=native_reference.LOADER, reference_sha256=native_reference.DIGEST)
         self.save_candidate(folder, base_packet, checks, [(native_reference.ELF.name, native_reference.ELF.read_bytes())])
@@ -94,6 +94,28 @@ for source in Path('emulator').glob('*.py'):
 assert 'knowledge' not in sys.modules
 ''', str(ROOT/'local')], cwd=self.out, check=True)
 
+    def test_group_selection(self):
+        self.assertEqual(native.select(None), {'basic', 'boot'})
+        self.assertEqual(native.select(['history', 'client']), {'basic', 'history', 'client'})
+        self.assertEqual(native.select(['history', 'integration', 'boot']), {'basic', 'history', 'integration'})
+        self.assertEqual(native.select(['full']), {'basic', 'integration', *native.TOPICS})
+
+    def test_local_checks_preserve_delivery(self):
+        native.run(self.args)
+        saved = self.marker.read_bytes()
+        self.args.tests = ['history']
+        native.run(self.args)
+        self.assertEqual(self.accept.call_args.kwargs['groups'], {'basic', 'history'})
+        self.assertNotEqual(self.accept.call_args.args[0], self.tested)
+        self.assertEqual(self.marker.read_bytes(), saved)
+        self.assertEqual(self.image.read_bytes(), self.packet)
+
+    def test_missing_confirmation(self):
+        del self.checks['application']['confirmed']
+        with self.assertRaisesRegex(ValueError, 'GOOD'):
+            native.run(self.args)
+        self.assertFalse(self.marker.exists() or self.image.exists())
+
     def test_exact_input_and_archive(self):
         native.publish(self.image, self.packet)
         self.args.native_base = self.image
@@ -125,8 +147,8 @@ assert 'knowledge' not in sys.modules
         self.assertEqual((saved.parent/report['preboot']['elf']).read_bytes(), native_reference.ELF.read_bytes())
 
     def test_player_rejects_changed_preboot(self):
-        def changed(folder, *, base_packet):
-            packet = self.player_candidate(folder, base_packet=base_packet)
+        def changed(folder, *, base_packet, groups):
+            packet = self.player_candidate(folder, base_packet=base_packet, groups=groups)
             (folder/native_reference.ELF.name).write_bytes(b'changed loader')
             return packet
         self.accept.side_effect = changed

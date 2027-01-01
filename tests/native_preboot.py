@@ -3,6 +3,7 @@ from hashlib import sha256
 import json
 from struct import pack_into, unpack_from
 
+from tests.groups import Timings, select
 from tests.card_recovery import installer_faults, replay
 from tests.catalog_ota import BOOT, Disk, GREEN, RED, arm, boot, uc
 from tests.native_ota import CODE, TEXT
@@ -274,84 +275,106 @@ def replacement_checks(image, sym, update, stock, disk):
     return results
 
 
-def check_application(folder, image, sym, disk, base_packet):
+def check_application(folder, image, sym, disk, base_packet, groups, timings):
     from tests.native_core import acceptance
     print(f'Preboot {PREBOOT_NAME}, Native {NATIVE_NAME}')
-    header, blob, usb_bytes = native_core.resources()
-    raw, symbols, segment = native_core.compile_core(header)
-    from tools.diagnostics.journal import line_at
-    elf = native_core.compiler.read_elf(raw)
-    assert str(build.ROOT).encode() not in raw and build.ROOT.as_posix().encode() not in raw
-    assert line_at(elf, symbols['native_entry'] & ~1), 'Missing Native source locations'
-    slot = native_core.application(segment, symbols['native_entry'], blob)
-    packet = wire.make(None, slot, 0, TARGET)
-    assert wire.reconstruct(None,packet)==slot
-    from tests.native_usb import check as check_usb
-    usb=check_usb(symbols,segment,slot)
-    print('Player v1: ARM UART2, protocol, storage, settings and controller')
+    with timings.measure('basic'):
+        header, blob, usb_bytes = native_core.resources()
+        raw, symbols, segment = native_core.compile_core(header)
+        from tools.diagnostics.journal import line_at
+        elf = native_core.compiler.read_elf(raw)
+        assert str(build.ROOT).encode() not in raw and build.ROOT.as_posix().encode() not in raw
+        assert line_at(elf, symbols['native_entry'] & ~1), 'Missing Native source locations'
+        slot = native_core.application(segment, symbols['native_entry'], blob)
+        packet = wire.make(None, slot, 0, TARGET)
+        assert wire.reconstruct(None,packet)==slot
+    from tests import history_arm, native_usb, music_plan, native_clock, native_transition, preload
+    from tests import fs_api_tags, native_idle, player_client, player_controls, player_library
+    from tests import player_ota, player_transport, publication
     import unittest
-    from tests import music_plan, native_clock, native_transition, preload
-    from tests import fs_api_tags, native_idle, player_client, player_controls, player_library, player_ota, player_transport, publication
-    suite = unittest.defaultTestLoader.loadTestsFromModule(player_client)
-    client_tests = suite.countTestCases()
-    suite.addTests(unittest.defaultTestLoader.loadTestsFromModule(publication))
-    result = unittest.TextTestRunner().run(suite)
-    assert result.testsRun and result.wasSuccessful()
-    from tests import history_arm
-    player = dict(battery_history=history_arm.check(symbols,segment),
-                  client_tests=client_tests, publication_tests=result.testsRun-client_tests, transport=player_transport.run(),
-                  library=player_library.check(symbols,segment),
-                  music_plan=music_plan.check(symbols,segment),
-                  preload=preload.check(symbols,segment,slot),
-                  playback_clock=native_clock.check(symbols,segment),
-                  transitions=native_transition.check(symbols,segment),
-                  scan_clock=player_library.clock_trials(symbols,segment),
-                  metadata=fs_api_tags.check(symbols, segment),
-                  controls=player_controls.check(symbols,segment),
-                  standby=native_idle.check(symbols,segment,elf),
-                  ota=player_ota.check(symbols,segment))
-    print('Player v1: booted application, playback, USB and A/B rollback')
-    native = acceptance(image, sym, packet, symbols, segment, usb_bytes, disk)
-    native['player_api']=player
+
+    def unit(module):
+        suite = unittest.defaultTestLoader.loadTestsFromModule(module)
+        result = unittest.TextTestRunner().run(suite)
+        assert result.testsRun and result.wasSuccessful()
+        return result.testsRun
+
+    tasks = {
+        'usb': lambda: native_usb.check(symbols, segment, slot),
+        'client': lambda: unit(player_client),
+        'publication': lambda: unit(publication),
+        'history': lambda: history_arm.check(symbols, segment),
+        'transport': player_transport.run,
+        'library': lambda: player_library.check(symbols, segment),
+        'music_plan': lambda: music_plan.check(symbols, segment),
+        'preload': lambda: preload.check(symbols, segment, slot),
+        'playback_clock': lambda: native_clock.check(symbols, segment),
+        'transitions': lambda: native_transition.check(symbols, segment),
+        'scan_clock': lambda: player_library.clock_trials(symbols, segment),
+        'metadata': lambda: fs_api_tags.check(symbols, segment),
+        'controls': lambda: player_controls.check(symbols, segment),
+        'standby': lambda: native_idle.check(symbols, segment, elf),
+        'ota': lambda: player_ota.check(symbols, segment),
+    }
+    player = {}
+    native = {}
+    keys = dict(history='battery_history', client='client_tests', publication='publication_tests')
+    for name, run in tasks.items():
+        if name in groups:
+            with timings.measure(name):
+                if name == 'usb':
+                    native['usb_msc'] = run()
+                else:
+                    player[keys.get(name, name)] = run()
+    if player:
+        native['player_api'] = player
+    for name in ('boot', 'integration'):
+        if name in groups:
+            with timings.measure(name):
+                native.update(acceptance(image, sym, packet, symbols, segment, usb_bytes, disk,
+                                         boot_only=name == 'boot'))
+    assert groups == timings.seconds.keys() - {'installation'}
     if base_packet is not None:
-        previous, version, base_crc = wire.validate(base_packet)
-        if previous:
-            raise ValueError('Expected an independent full Native base')
-        print(f'Preboot: exact update from version {version} CRC {base_crc:08X} to {TARGET}')
-        base = wire.reconstruct(None, base_packet)
-        delta = wire.exact_delta(base_packet, packet)
-        assert wire.reconstruct(base, delta, base_version=version) == slot
-        staged=Disk(image)
-        if not isinstance(image, InstalledPreboot):
-            card_change(image,sym,staged,image,ready=True)
-        installed_root = staged.io(wire.START)
-        seed=wire.make(None,wire.native_image([(TEXT,CODE,len(CODE))],TEXT+1),0,version % 9999 + 1)
-        boot(image,sym,staged,seed,native_stop=TEXT+12,handoff=lambda cpu,timer: None)
-        entry=unpack_from('<I',base,16)[0]
-        def confirm(cpu,timer):
-            h=unpack_from('<10I',cpu.mem_read(HANDOFF,40))
-            assert h[:4]==(wire.MAGIC,1,version,base_crc) and h[6]==ota.TRIAL
-            cpu.reg_write(arm.UC_ARM_REG_R0,0)
-            cpu.reg_write(arm.UC_ARM_REG_LR,entry|1)
-            cpu.emu_start(h[8]|1,entry&~1,count=30000000)
-            assert cpu.reg_read(arm.UC_ARM_REG_R0)==1 and unpack_from('<I',staged.io(wire.B),16)[0]==ota.GOOD
-        pos=(wire.STAGE-wire.START)*512
-        boot(image,sym,staged,base_packet,native_stop=entry&~1,handoff=confirm)
-        staged.area[pos:pos+len(delta)]=delta
-        checked = acceptance(image, sym, packet, symbols, segment, usb_bytes, staged, staged=delta)
-        assert staged.io(wire.START) == installed_root
-        native['exact_delta'] = dict(checked, source_version=version, source_crc=base_crc,
-                                     source_sha256=sha256(base_packet).hexdigest(),
-                                     target_version=TARGET, target_crc=wire.validate(packet)[2],
-                                     bytes=len(delta), sha256=sha256(delta).hexdigest(),
-                                     prefer_full=len(delta)>=len(packet), identical=base_packet==packet,
-                                     metadata_only=base==slot and version!=TARGET)
-        (folder/'delta.bin').write_bytes(delta)
-    from tests.native_errors import DEADLINES
-    native['silent_worker'] = {str(k): list(v) for k, v in DEADLINES.items()}
-    native['resource_errors'] = ['AAC', 'OGG']
-    native['worker_recovery'] = 'WAV PCM after each failure, automatic queue advance on FLAC startup timeout'
-    native.update(usb_msc=usb, code_bytes=len(segment[1]), free_bytes=HIGH-segment[0]-segment[2],
+        with timings.measure('exact_delta'):
+            previous, version, base_crc = wire.validate(base_packet)
+            if previous:
+                raise ValueError('Expected an independent full Native base')
+            print(f'Preboot: exact update from version {version} CRC {base_crc:08X} to {TARGET}')
+            base = wire.reconstruct(None, base_packet)
+            delta = wire.exact_delta(base_packet, packet)
+            assert wire.reconstruct(base, delta, base_version=version) == slot
+            staged=Disk(image)
+            if not isinstance(image, InstalledPreboot):
+                card_change(image,sym,staged,image,ready=True)
+            installed_root = staged.io(wire.START)
+            seed=wire.make(None,wire.native_image([(TEXT,CODE,len(CODE))],TEXT+1),0,version % 9999 + 1)
+            boot(image,sym,staged,seed,native_stop=TEXT+12,handoff=lambda cpu,timer: None)
+            entry=unpack_from('<I',base,16)[0]
+            def confirm(cpu,timer):
+                h=unpack_from('<10I',cpu.mem_read(HANDOFF,40))
+                assert h[:4]==(wire.MAGIC,1,version,base_crc) and h[6]==ota.TRIAL
+                cpu.reg_write(arm.UC_ARM_REG_R0,0)
+                cpu.reg_write(arm.UC_ARM_REG_LR,entry|1)
+                cpu.emu_start(h[8]|1,entry&~1,count=30000000)
+                assert cpu.reg_read(arm.UC_ARM_REG_R0)==1 and unpack_from('<I',staged.io(wire.B),16)[0]==ota.GOOD
+            pos=(wire.STAGE-wire.START)*512
+            boot(image,sym,staged,base_packet,native_stop=entry&~1,handoff=confirm)
+            staged.area[pos:pos+len(delta)]=delta
+            checked = acceptance(image, sym, packet, symbols, segment, usb_bytes, staged, staged=delta)
+            assert staged.io(wire.START) == installed_root
+            native['exact_delta'] = dict(checked, source_version=version, source_crc=base_crc,
+                                         source_sha256=sha256(base_packet).hexdigest(),
+                                         target_version=TARGET, target_crc=wire.validate(packet)[2],
+                                         bytes=len(delta), sha256=sha256(delta).hexdigest(),
+                                         prefer_full=len(delta)>=len(packet), identical=base_packet==packet,
+                                         metadata_only=base==slot and version!=TARGET)
+            (folder/'delta.bin').write_bytes(delta)
+    if 'integration' in groups:
+        from tests.native_errors import DEADLINES
+        native['silent_worker'] = {str(k): list(v) for k, v in DEADLINES.items()}
+        native['resource_errors'] = ['AAC', 'OGG']
+        native['worker_recovery'] = 'WAV PCM after each failure, automatic queue advance on FLAC startup timeout'
+    native.update(code_bytes=len(segment[1]), free_bytes=HIGH-segment[0]-segment[2],
                   state_bytes=segment[2]-len(segment[1]), pmu_bytes=symbols['pmu_end']-0x03092000,
                   pcm_formats='MP3 WMA AAC WAV OGG APE FLAC ALAC DFF DSF AIFF'.split(),
                   resources_bytes=len(blob), packet_bytes=len(packet), sha256=sha256(packet).hexdigest(),
@@ -371,7 +394,7 @@ def save_result(folder, result, files):
     print('Passed:', report)
 
 
-def check_player(folder, *, base_packet=None):
+def check_player(folder, *, groups, base_packet=None):
     if not __debug__:
         raise ValueError('Native acceptance requires assertions')
     folder.mkdir(parents=True, exist_ok=True)
@@ -381,10 +404,12 @@ def check_player(folder, *, base_packet=None):
     print('Native: installed Preboot, pinned board responses')
     disk = Disk(image)
     root = disk.io(wire.START)
-    native, packet, raw = check_application(folder, image, image.sym, disk, base_packet)
+    timings = Timings()
+    native, packet, raw = check_application(folder, image, image.sym, disk, base_packet, groups, timings)
     assert disk.io(wire.START) == root
     result = dict(scope='PC emulation only', mode='installed', preboot=reference.LOADER,
                   reference_sha256=reference.DIGEST, application=native)
+    result.update(groups=list(timings.seconds), seconds=timings.seconds)
     save_result(folder, result, [(reference.ELF.name, loader_raw),
                                  (native['img'], packet), (native['elf'], raw)])
     return packet
@@ -398,52 +423,55 @@ def check(folder=None, *, base_packet=None):
     folder.mkdir(parents=True, exist_ok=True)
     report = folder/'checks.json'
     report.unlink(missing_ok=True)
-    print('Preboot: checking reference measurements against Stock')
-    if json.loads(reference.encoded()) != reference.vectors():
-        raise ValueError('Stock responses differ from the Native fixture')
-    stock = build.load_stock()
-    build.validate_image(stock)
-    elf = recovery.compile_sys()
-    image, sym = ota.native_bootstrap(stock, PREBOOT, elf)
-    loader_raw = elf.stream.getvalue()
-    identity = unpack_from('<I', image, recovery.START)[0]
-    normalized = bytearray(image[:-4])
-    pack_into('<I', normalized, recovery.START, 0)
-    assert identity and build.rockchip_crc32(normalized, ota.TABLE) == identity
-    assert build.validate_image(image) == f'HM901R OTA {PREBOOT:04d}'
-    update, newer = ota.native_bootstrap(stock, PREBOOT % 9999 + 1, elf)
-    print('Preboot: Stock installer on virtual eMMC')
-    banks = [bytearray(stock[:-4]) for _ in range(2)]
-    init, writes = replay(stock, image, flash=banks)
-    assert init['status'] == 0 and len(writes) == 2306 and banks == [image[:-4]]*2
-    failures = installer_faults(stock, image)
-    disk = Disk(image)
-    disk.banks = banks
-    print('Preboot: Native ABI 2, card, staging, rollback and recovery')
-    card_change(image, sym, disk, image, ready=True)
-    assert disk.sd_writes and disk.sd_writes[0] == 2048+32+1024+7*8
-    assert disk.writes[-1] == wire.START
-    scenarios = Disk(image)
-    app = application_checks(image, sym, scenarios)
-    native, packet, raw = check_application(folder, image, sym, disk, base_packet)
+    timings = Timings()
+    with timings.measure('installation'):
+        print('Preboot: checking reference measurements against Stock')
+        if json.loads(reference.encoded()) != reference.vectors():
+            raise ValueError('Stock responses differ from the Native fixture')
+        stock = build.load_stock()
+        build.validate_image(stock)
+        elf = recovery.compile_sys()
+        image, sym = ota.native_bootstrap(stock, PREBOOT, elf)
+        loader_raw = elf.stream.getvalue()
+        identity = unpack_from('<I', image, recovery.START)[0]
+        normalized = bytearray(image[:-4])
+        pack_into('<I', normalized, recovery.START, 0)
+        assert identity and build.rockchip_crc32(normalized, ota.TABLE) == identity
+        assert build.validate_image(image) == f'HM901R OTA {PREBOOT:04d}'
+        update, newer = ota.native_bootstrap(stock, PREBOOT % 9999 + 1, elf)
+        print('Preboot: Stock installer on virtual eMMC')
+        banks = [bytearray(stock[:-4]) for _ in range(2)]
+        init, writes = replay(stock, image, flash=banks)
+        assert init['status'] == 0 and len(writes) == 2306 and banks == [image[:-4]]*2
+        failures = installer_faults(stock, image)
+        disk = Disk(image)
+        disk.banks = banks
+        print('Preboot: Native ABI 2, card, staging, rollback and recovery')
+        card_change(image, sym, disk, image, ready=True)
+        assert disk.sd_writes and disk.sd_writes[0] == 2048+32+1024+7*8
+        assert disk.writes[-1] == wire.START
+        scenarios = Disk(image)
+        app = application_checks(image, sym, scenarios)
+    native, packet, raw = check_application(folder, image, sym, disk, base_packet, select(['full']), timings)
     native['first_install'] = 'Stock, preboot, IMG retired, green 2 s, power off, fresh POWER, full Native'
-    disk = scenarios
-    replaced = replacement_checks(image, sym, update, stock, disk)
-    # On a fresh installation both complete mirrors must verify before
-    # the selectors are cleared, even when the initial probes match.
-    for index in (0, 1):
-        damaged = Disk(image)
-        damaged.banks[index][0x2F8C0] ^= 1
-        card_change(image, sym, damaged, image, ready=False)
-        assert not damaged.writes and not damaged.sd_writes
-        replaced[f'invalid_mirror_{index}'] = 'provisioning blocked'
-    # Boot the actual updated pair, keeping the installed slot and its original installation ID.
-    before = bytes(disk.area)
-    def inspect(cpu, timer):
-        assert unpack_from('<3I',cpu.mem_read(BOOT,12)) == (wire.MAGIC,0,app['rescue_version'])
-    boot(update, newer, disk, update, native_stop=TEXT+12, handoff=inspect)
-    assert bytes(disk.area) == before and not disk.metrics['writes']
-    assert disk.sd_writes and disk.sd_writes[0]==2048+32+1024+7*8
+    with timings.measure('recovery'):
+        disk = scenarios
+        replaced = replacement_checks(image, sym, update, stock, disk)
+        # On a fresh installation both complete mirrors must verify before
+        # the selectors are cleared, even when the initial probes match.
+        for index in (0, 1):
+            damaged = Disk(image)
+            damaged.banks[index][0x2F8C0] ^= 1
+            card_change(image, sym, damaged, image, ready=False)
+            assert not damaged.writes and not damaged.sd_writes
+            replaced[f'invalid_mirror_{index}'] = 'provisioning blocked'
+        # Boot the actual updated pair, keeping the installed slot and its original installation ID.
+        before = bytes(disk.area)
+        def inspect(cpu, timer):
+            assert unpack_from('<3I',cpu.mem_read(BOOT,12)) == (wire.MAGIC,0,app['rescue_version'])
+        boot(update, newer, disk, update, native_stop=TEXT+12, handoff=inspect)
+        assert bytes(disk.area) == before and not disk.metrics['writes']
+        assert disk.sd_writes and disk.sd_writes[0]==2048+32+1024+7*8
     preboot = dict(version=PREBOOT, name=PREBOOT_NAME, identity=identity, bytes=len(image),
                    checksum=unpack_from('<I', image, len(image)-4)[0],
                    img=f'preboot-{PREBOOT_NAME}.bin', elf=f'preboot-{PREBOOT_NAME}.elf',
@@ -455,6 +483,7 @@ def check(folder=None, *, base_packet=None):
                   preboot=preboot, stock_install_writes=len(writes), stock_install_faults=failures,
                   applications=app, application=native, recovery=replaced,
                   reboot_with_same_installer='installer unlinked, application retained')
+    result.update(groups=list(timings.seconds), seconds=timings.seconds)
     save_result(folder, result, [(preboot['img'], image), (preboot['elf'], loader_raw),
                                  (native['img'], packet), (native['elf'], raw)])
     return stock, image, packet

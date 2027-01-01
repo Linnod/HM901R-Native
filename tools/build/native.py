@@ -9,6 +9,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT/'local')]
 from tools.build import build
+from tests.groups import select, TOPICS
 from tools.build.versions import PREBOOT, PREBOOT_NAME, TARGET, NATIVE_NAME
 
 OUT = ROOT/'out'
@@ -90,6 +91,7 @@ def publish_player(accepted, packet, checks):
     save_once(archive/IMG, packet)
     # Different debug paths, commits or exact bases must not displace earlier evidence.
     record = dict(checks, application=dict(app, img=IMG))
+    timings = record.pop('seconds', {})
     loader = record['preboot']
     evidence = (json.dumps(record, indent=2)+'\n').encode()
     saved = archive/sha256(evidence).hexdigest()
@@ -104,15 +106,20 @@ def publish_player(accepted, packet, checks):
                   application=dict(name=app['name'], version=app['version'], crc=app['crc'], img=IMG,
                                    sha256=app['sha256'], elf_sha256=app['elf_sha256'],
                                    elf=(relative/app['elf']).as_posix(), packet_bytes=len(packet)))
+    report['seconds'] = timings
     publish(root/IMG, packet)
     publish_report(root, report)
     print(root/IMG, report)
 
 
 def run(args):
-    tested = OUT/('native-player' if args.player else 'native-preboot')
-    outputs = []
+    groups = select(args.tests) if args.player else None
+    publish_img = args.player and bool(groups & {'boot', 'integration'})
+    tested = OUT/'native-preboot'
     if args.player:
+        tested = OUT/('native-player' if publish_img else 'check-player')
+    outputs = []
+    if publish_img:
         outputs = [OUT/'player/checks.json', OUT/'player'/IMG]
     elif args.native_install:
         outputs = [OUT/'native-install/checks.json', OUT/'native-install/tests.json', *install_paths()]
@@ -129,7 +136,7 @@ def run(args):
         build.emulator_deps()
         from tests import native_preboot
         if args.player:
-            packet = native_preboot.check_player(tested, base_packet=base)
+            packet = native_preboot.check_player(tested, base_packet=base, groups=groups)
         else:
             stock, installer, packet = native_preboot.check(tested, base_packet=base)
         previous, version, checksum = wire.validate(packet)
@@ -172,7 +179,9 @@ def run(args):
             raise ValueError('Source revision changed during acceptance')
         checks['git'] = source
         publish_report(tested, checks)
-        if args.player:
+        if publish_img:
+            if app.get('confirmed') is not True:
+                raise ValueError('Missing GOOD confirmation')
             publish_player(accepted, packet, checks)
         elif args.native_install:
             publish_install(stock, installer, packet, checks, accepted)
@@ -190,7 +199,11 @@ def main():
     mode.add_argument('--native-preboot', action='store_true', help='Also verify Stock installation and recovery without publication')
     mode.add_argument('--release', metavar='REV', help='Build and package a trusted Git revision in isolation')
     parser.add_argument('--native-base', type=Path, help='Also emulate an update from this exact full Native IMG')
+    parser.add_argument('--tests', nargs='+', choices=['basic', *TOPICS, 'boot', 'integration', 'full'],
+                        help='Player groups. Basic is implicit. Only boot (default), integration or full publish an IMG.')
     args = parser.parse_args()
+    if args.tests and not args.player:
+        parser.error('--tests requires --player')
     try:
         if args.release is not None:
             from tools.build import release

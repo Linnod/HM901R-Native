@@ -42,7 +42,7 @@ def stock_clock(mhz, bb_mhz=48, *, timing=False):
     return writes
 
 
-def acceptance(factory, loader, packet, sym, segment, usb_bytes, disk, *, staged=None):
+def acceptance(factory, loader, packet, sym, segment, usb_bytes, disk, *, staged=None, boot_only=False):
     base, data, size = segment
     from tests import catalog_ota
     from tests.fatfs import media
@@ -410,6 +410,8 @@ def acceptance(factory, loader, packet, sym, segment, usb_bytes, disk, *, staged
         assert not disk.io(lba)[60]
         handoff=handoff[:6]+(0,)+handoff[7:]
         assert read(BOOT,10)==handoff
+        if boot_only:
+            return
         expected = reference.startup(reference.vectors()['startup'], *initial)
         # Compare the Stock delay request to elapsed timer ticks between
         # actual GPIO writes. Virtual TIMER0 advances 1 ms per read.
@@ -554,6 +556,8 @@ def acceptance(factory, loader, packet, sym, segment, usb_bytes, disk, *, staged
         boot(factory,loader,interrupted,native_stop=old_entry & ~1,handoff=rollback)
         return dict(confirmed=True,slot='A',cold_restart=True,rollback='B')
     page = trial()
+    if boot_only:
+        return dict(confirmed=True, slot='A')
     disk.writes.clear()
     saved_pages=volume_pages.copy()
     volume_pages.clear()

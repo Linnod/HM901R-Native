@@ -26,7 +26,7 @@ jobs:
 
       # Invoke the same builder as build.cmd with the interpreter selected above.
       - name: Build Native and run ARM tests without Stock
-        run: python -B -I -u -X utf8 tools/build/native.py --player
+        run: python -B -I -u -X utf8 tools/build/native.py --player --tests full
 
       - name: Verify the tested image
         shell: pwsh
