@@ -87,7 +87,8 @@ static unsigned fs_item(BYTE *row, int ex)
     }
     if (scan.slot > MUSIC_LAST_SLOT) return FS_LIMIT;
     unsigned dir = item.fattrib & AM_DIR;
-    if ((item.fattrib & (AM_HID | AM_SYS)) || (!dir && !playable_alias(row))) {
+    if ((item.fattrib & (AM_HID | AM_SYS)) || (!dir && (item.fname[0] == '.' && item.fname[1] == '_')) ||
+        (!dir && !playable_alias(row))) {
         return FS_MORE;
     }
     if (dir && (scan.cluster < 2 || scan.cluster >= volume.n_fatent)) return FS_ERROR;

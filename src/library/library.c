@@ -463,7 +463,7 @@ static void library_progress(unsigned stage)
 
 static void library_stop(unsigned stage)
 {
-    if (rebuild.stage==LIB_FREE) sd_cache(0);
+    if (rebuild.stage>=LIB_SCAN && rebuild.stage<=LIB_FREE) sd_cache(0);
     scan_clock_end();
     space.state=FREE_IDLE;
     stream.folder=0;
@@ -524,6 +524,10 @@ static int library_prepare(void)
     memset(p,0,512);
     if (!library_store(rebuild.bank,0,p)) return 0;
     rebuild.phase=1;
+    // The zlib encoder has not started yet. Reuse its hash table for the
+    // eight-sector SD read-ahead cache during scan, tags and free-space walk.
+    _Static_assert(sizeof lib_work.hash>=4096,"SD cache");
+    sd_cache(lib_work.hash);
     return library_begin_walk();
 }
 
@@ -709,10 +713,6 @@ static int library_end_walk(void)
     h->packed=next;
     rebuild.track_bytes=rebuild.at-h->records*512;
     rebuild.at=next*512;
-    // The encoder has not started yet. Reuse its hash table for the
-    // normal eight-sector, fast SD path during the allocation walk.
-    _Static_assert(sizeof lib_work.hash>=4096,"SD cache");
-    sd_cache(lib_work.hash);
     free_start();
     library_progress(LIB_FREE);
     return 1;

@@ -40,7 +40,7 @@ def extra_fixtures():
     return {
         'adts': (bytes.fromhex('fff150800d7ffc'), 'AAC', (7, 9, 1, 2, 0, 44100), 0, 0, 7),
         'ogg': (ogg, 'OGG', (9, 11, 1, 2, 0, 44100), 0, 0, 7),
-        'aiff': (aiff, 'AIF', (11, 2, 1, 2, 16, 8000), 1000, 0, 31),
+        'aiff': (aiff, 'AIF', (11, 2, 1, 2, 16, 8000), 1000, 256000, 63),
         'iso': (pack('>I', 20) + b'ftypM4A ' + bytes(4) + b'isom', 'M4A',
                 (8, 0, 0, 0, 0, 0), 0, 0, 1),
         'asf': (bytes.fromhex('3026b2758e66cf11a6d900aa0062ce6c'), 'WMA',

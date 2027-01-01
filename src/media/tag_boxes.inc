@@ -83,7 +83,13 @@ static unsigned boxes_mp4(unsigned size, unsigned *s)
     unsigned start = pos+8, stop = pos+length, child = 0;
     s[0] = stop; // skip unknown boxes, mdat, covr and their contents
 #define BOX_IS(name) (type == ld_32((const BYTE *)(name)))
-    if (!parent && BOX_IS("moov")) child = MOOV;
+    if (!parent && BOX_IS("mdat")) {
+        unsigned body = stop - start;
+        if (body <= UINT32_MAX - probe_job.mdat_bytes) probe_job.mdat_bytes += body;
+    } else if (!parent && BOX_IS("moov")) {
+        if (!probe_job.moov_at) probe_job.moov_at = pos + 1;
+        child = MOOV;
+    }
     else if (parent == MOOV && BOX_IS("udta")) child = UDTA;
     else if ((parent == MOOV || parent == UDTA) && BOX_IS("meta")) {
         if (length < 12) return TAG_BAD;

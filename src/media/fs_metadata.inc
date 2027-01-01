@@ -55,8 +55,25 @@ static void audio_time(Technical *r, uint64_t samples, uint32_t divisor)
 /* Layer III. Size starts after ID3v2. A frame's rate alone cannot
    establish CBR, so mark both fallback values as estimates. */
 static void mp3_info(Technical *r, const BYTE *p, unsigned n, unsigned size,
-                     unsigned mpeg1, unsigned index)
+                     unsigned mpeg1, unsigned layer, unsigned index)
 {
+    if (layer != 1) {
+        static const uint16_t l1[2][15] = {
+            {0,32,48,56,64,80,96,112,128,144,160,176,192,224,256},
+            {0,32,64,96,128,160,192,224,256,288,320,352,384,416,448}
+        };
+        static const uint16_t l2[2][15] = {
+            {0,8,16,24,32,40,48,56,64,80,96,112,128,144,160},
+            {0,32,48,56,64,80,96,112,128,160,192,224,256,320,384}
+        };
+        unsigned kbps = (layer == 3 ? l1 : l2)[mpeg1][index];
+        unsigned samples = layer == 3 ? 384 : 1152;
+        if (!kbps || (uint64_t)size * r->rate <= kbps * 125 * samples) return;
+        r->flags = 3;
+        r->bps = kbps * 1000;
+        audio_time(r, size, kbps * 125);
+        return;
+    }
     static const uint16_t rates[2][15] = {
         {0,8,16,24,32,40,48,56,64,80,96,112,128,144,160},
         {0,32,40,48,56,64,80,96,112,128,160,192,224,256,320}
@@ -169,6 +186,8 @@ static void audio_header(Technical *r, const BYTE *p, unsigned n, uint64_t size)
             r->codec = 11;
             r->channels = p[offset+11];
             r->rate = ld_32(p+offset+12);
+            unsigned nominal = ld_32(p+offset+20);
+            if (nominal && nominal <= 1000000) r->bps = nominal;
         }
     } else if (AUDIO_ID(p, "FORM") && AUDIO_ID(p+8, "AIFF")) {
         r->container = 11;
@@ -179,6 +198,11 @@ static void audio_header(Technical *r, const BYTE *p, unsigned n, uint64_t size)
         samples = audio_be(p+22);
         r->bits = p[27];
         r->rate = audio_be(p+30) >> (30-p[29]);
+        if (r->rate && r->channels && r->bits <= 64) {
+            unsigned align = (r->bits + 7) / 8 * r->channels;
+            if (align && r->rate <= UINT32_MAX / 8 / align)
+                r->bps = r->rate * align * 8;
+        }
     } else if (AUDIO_ID(p+4, "ftyp") && audio_be(p) >= 16) {
         r->container = 8;
         goto limit;
@@ -208,7 +232,7 @@ static void audio_header(Technical *r, const BYTE *p, unsigned n, uint64_t size)
         r->codec = 9-layer;
         r->rate = rates[index] >> (version == 3 ? 0 : version == 2 ? 1 : 2);
         r->channels = ((h >> 6) & 3) == 3 ? 1 : 2;
-        if (layer == 1) mp3_info(r, p, n, size, version == 3, (h >> 12) & 15);
+        mp3_info(r, p, n, size, version == 3, layer, (h >> 12) & 15);
     }
     if (!samples && size > n && r->container == 4)
         r->flags = 4;
@@ -236,6 +260,7 @@ static struct {
     unsigned first, offset, end;
     BYTE direct, reads, carry;
     unsigned index, cluster, anchor;
+    unsigned moov_at, mdat_bytes;
 } probe_job __attribute__((section(".work"))); // Cleared on every fresh probe_turn.
 
 /* A tag jump or WAV chunk can place a header across sectors. Save only

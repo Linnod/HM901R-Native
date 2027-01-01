@@ -79,7 +79,8 @@ static void library_sample(Technical *r,const BYTE *p,unsigned n,unsigned availa
             r->codec=10;
             r->bits=q[17];
             r->channels=q[21];
-            r->bps=audio_be(q+28);
+            // The ALAC cookie avgBitrate stores the uncompressed PCM rate.
+            // Leave r->bps zero so the caller computes it from mdat.
             r->rate=audio_be(q+32);
             return;
         }
@@ -112,25 +113,203 @@ static void library_asf(Technical *r,const BYTE *p,unsigned n)
     }
 }
 
+static void audio_bps(Technical *r,unsigned bytes)
+{
+    if (r->bps || !bytes || r->ms_high || !r->ms_low || r->ms_low>=0x80000000u) return;
+    uint64_t bps=audio_div((uint64_t)bytes*8000,r->ms_low);
+    if (bps<=UINT32_MAX) r->bps=(uint32_t)bps;
+}
+
 static unsigned library_audio_turn(void)
 {
     Technical *r=&probe_job.record;
-    if (r->container!=8 && r->container!=10) return FS_OK;
-    enum { AT, DEPTH, ENDS, SCALE=ENDS+6, LOW, HIGH, BOXES };
+    if (r->container!=1 && r->container!=5 && r->container!=7 &&
+        r->container!=8 && r->container!=9 && r->container!=10) return FS_OK;
+    enum { AT, DEPTH, ENDS, SCALE=ENDS+6, LOW, HIGH, BOXES, MDAT, FOUND, PHASE };
     unsigned *s=tags.state;
+    unsigned total=tags.size-tags.base;
     if (scan.found!=3) {
         scan.found=3;
         memset(s,0,sizeof tags.state);
-        s[ENDS]=tags.size;
+        s[ENDS]=total;
+        if (r->container==1) s[AT]=4;
+        if (r->container==8 && probe_job.moov_at) {
+            s[AT]=probe_job.moov_at-1;
+            s[MDAT]=probe_job.mdat_bytes;
+        }
         tags.needed=0;
-        return FS_MORE;
     }
     // At most one cache miss per turn. Skip mdat, artwork and sample tables
     // by their declared sizes without reading the data that follows them.
     for (unsigned i=0;i<32;i++) {
+        if (r->container==7) {
+            if (r->codec!=9 || !r->rate || r->bps || s[BOXES]>=64 || total-s[AT]<7) {
+                if (s[BOXES]>=4 && s[MDAT] && s[SCALE]) {
+                    uint64_t bps=audio_div((uint64_t)s[MDAT]*8*r->rate,s[SCALE]*1024u);
+                    if (bps && bps<=UINT32_MAX) {
+                        r->bps=(uint32_t)bps;
+                        if (r->bps<0x80000000u)
+                            audio_time(r,(uint64_t)total*8,r->bps);
+                    }
+                }
+                return FS_OK;
+            }
+            const BYTE *p=tag_get(s[AT],7);
+            if (!p) {
+                unsigned rc=probe_sector(tags.needed-1);
+                if (rc==FS_LIMIT) return FS_OK;
+                if (rc) return rc;
+                tag_remember(tags.needed-1);
+                tags.needed=0;
+                return FS_MORE;
+            }
+            unsigned frame=((p[3]&3u)<<11)|((unsigned)p[4]<<3)|(p[5]>>5);
+            if (p[0]!=0xff || (p[1]&0xf6)!=0xf0 || frame<7 || frame>total-s[AT]) {
+                s[BOXES]=64;
+                continue;
+            }
+            s[AT]+=frame;
+            s[MDAT]+=frame;
+            s[SCALE]+=(p[6]&3u)+1;
+            ++s[BOXES];
+            continue;
+        }
+        if (r->container==9) {
+            if (r->codec!=11 || !r->rate || r->ms_low || r->ms_high) return FS_OK;
+            if (!s[PHASE]) {
+                if (total<27) return FS_OK;
+                const BYTE *p=tag_get(0,27);
+                if (!p) {
+                    unsigned rc=probe_sector(tags.needed-1);
+                    if (rc==FS_LIMIT) return FS_OK;
+                    if (rc) return rc;
+                    tag_remember(tags.needed-1);
+                    tags.needed=0;
+                    return FS_MORE;
+                }
+                if (memcmp(p,"OggS",4) || p[4]) return FS_OK;
+                s[LOW]=ld_32(p+14); // bitstream serial
+                s[ENDS]=total-27;
+                s[HIGH]=total>65536 ? total-65536 : 0;
+                s[PHASE]=1;
+                continue;
+            }
+            if (s[PHASE]==1) {
+                if (s[ENDS]<s[HIGH]) return FS_OK;
+                unsigned start=s[ENDS]-s[HIGH]>=124 ? s[ENDS]-124 : s[HIGH];
+                unsigned n=(s[ENDS]+4)-start;
+                if (n>128) n=128;
+                const BYTE *p=tag_get(start,n);
+                if (!p) {
+                    unsigned rc=probe_sector(tags.needed-1);
+                    if (rc==FS_LIMIT) return FS_OK;
+                    if (rc) return rc;
+                    tag_remember(tags.needed-1);
+                    tags.needed=0;
+                    return FS_MORE;
+                }
+                unsigned found=0;
+                for (int j=(int)n-4;j>=0;j--) {
+                    if (!memcmp(p+j,"OggS",4)) {
+                        s[AT]=start+(unsigned)j;
+                        s[PHASE]=2;
+                        found=1;
+                        break;
+                    }
+                }
+                if (!found) {
+                    if (start<=s[HIGH]) return FS_OK;
+                    s[ENDS]=start-1;
+                }
+                continue;
+            }
+            const BYTE *p=tag_get(s[AT],27);
+            if (!p) {
+                unsigned rc=probe_sector(tags.needed-1);
+                if (rc==FS_LIMIT) return FS_OK;
+                if (rc) return rc;
+                tag_remember(tags.needed-1);
+                tags.needed=0;
+                return FS_MORE;
+            }
+            uint64_t granule=ld_64(p+6);
+            if (!p[4] && ld_32(p+14)==s[LOW] && granule && granule!=UINT64_MAX) {
+                audio_time(r,granule,r->rate);
+                if (!r->ms_high && r->ms_low && r->ms_low<0x80000000u) {
+                    uint64_t bps=audio_div((uint64_t)total*8000,r->ms_low);
+                    if (bps && bps<=UINT32_MAX) r->bps=(uint32_t)bps;
+                }
+                return FS_OK;
+            }
+            if (s[AT]<=s[HIGH]) return FS_OK;
+            s[ENDS]=s[AT]-1;
+            s[PHASE]=1;
+            continue;
+        }
+        if (r->container==1) {
+            if (!r->codec || r->bps || r->ms_high || !r->ms_low || s[BOXES]>=128 || total-s[AT]<4)
+                return FS_OK;
+            const BYTE *p=tag_get(s[AT],4);
+            if (!p) {
+                unsigned rc=probe_sector(tags.needed-1);
+                if (rc==FS_LIMIT) return FS_OK;
+                if (rc) return rc;
+                tag_remember(tags.needed-1);
+                tags.needed=0;
+                return FS_MORE;
+            }
+            ++s[BOXES];
+            unsigned n=(p[1]<<16)|(p[2]<<8)|p[3];
+            if ((p[0]&127)==127 || n>total-s[AT]-4) return FS_OK;
+            s[AT]+=4+n;
+            if (p[0]&128) {
+                audio_bps(r,total-s[AT]);
+                return FS_OK;
+            }
+            continue;
+        }
+        if (r->container==5) {
+            if (!r->codec || r->bps || r->ms_high || !r->ms_low) return FS_OK;
+            unsigned at=s[PHASE]==0 ? 0 : s[PHASE]==1 ? s[ENDS]-128 : s[ENDS]-32;
+            unsigned need=s[PHASE]==0 ? 32 : s[PHASE]==1 ? 3 : 32;
+            if (s[PHASE]==1 && s[ENDS]<128) { s[PHASE]=2; continue; }
+            if (s[PHASE]==2 && s[ENDS]<32) return FS_OK;
+            if (need>total-at) return FS_OK;
+            const BYTE *p=tag_get(at,need);
+            if (!p) {
+                unsigned rc=probe_sector(tags.needed-1);
+                if (rc==FS_LIMIT) return FS_OK;
+                if (rc) return rc;
+                tag_remember(tags.needed-1);
+                tags.needed=0;
+                return FS_MORE;
+            }
+            if (s[PHASE]==0) {
+                if (memcmp(p,"MAC ",4) || ld_16(p+4)<3980) return FS_OK;
+                unsigned off=ld_32(p+8), h=ld_32(p+12), st=ld_32(p+16), wh=ld_32(p+20);
+                if (off>total || h>total-off || st>total-off-h || wh>total-off-h-st) return FS_OK;
+                s[AT]=off+h+st+wh;
+                s[PHASE]=1;
+            } else if (s[PHASE]==1) {
+                if (!memcmp(p,"TAG",3)) s[ENDS]-=128;
+                s[PHASE]=2;
+            } else {
+                if (!memcmp(p,"APETAGEX",8) && ld_32(p+8)==2000) {
+                    unsigned bytes=ld_32(p+12);
+                    unsigned extra=(ld_32(p+20)&(1u<<31)) ? 32 : 0;
+                    if (bytes>=32 && bytes<=s[ENDS] && extra<=s[ENDS]-bytes) s[ENDS]-=bytes+extra;
+                }
+                if (s[ENDS]>s[AT]) audio_bps(r,s[ENDS]-s[AT]);
+                return FS_OK;
+            }
+            continue;
+        }
         unsigned at=s[AT], depth=s[DEPTH], end=s[ENDS+depth];
         if (at==end && depth) { --s[DEPTH]; continue; }
-        if (end-at<8 || s[BOXES]>=512) return FS_OK;
+        if (end-at<8 || s[BOXES]>=512) {
+            if (r->container==8 && s[FOUND]) audio_bps(r,s[MDAT]);
+            return FS_OK;
+        }
         unsigned n=end-at>128 ? 128 : end-at;
         const BYTE *p=tag_get(at,n);
         if (!p) {
@@ -164,8 +343,19 @@ static unsigned library_audio_turn(void)
             size=audio_be(p+12);
             header=16;
         }
-        if (size<header || size>end-at) return FS_OK;
+        if (size<header || size>end-at) {
+            if (s[FOUND]) audio_bps(r,s[MDAT]);
+            return FS_OK;
+        }
         s[AT]+=size;
+        if (!depth && !memcmp(p+4,"mdat",4)) {
+            if (!probe_job.moov_at || at>=probe_job.moov_at-1) {
+                unsigned body=size-header;
+                if (body<=UINT32_MAX-s[MDAT]) s[MDAT]+=body;
+            }
+            continue;
+        }
+        if (s[FOUND]) continue;
         n=(n<size ? n : size)-header;
         if (depth<5 && !memcmp(p+4,path+4*depth,4)) {
             if (depth==1) s[SCALE]=0;
@@ -182,7 +372,14 @@ static unsigned library_audio_turn(void)
             if (r->codec) {
                 if (s[SCALE] && s[SCALE]<0x80000000 && (s[LOW]!=UINT32_MAX || s[HIGH]))
                     audio_time(r,((uint64_t)s[HIGH]<<32)|s[LOW],s[SCALE]);
-                return FS_OK;
+                if (r->bps) return FS_OK;
+                if (s[MDAT]) {
+                    audio_bps(r,s[MDAT]);
+                    return FS_OK;
+                }
+                s[FOUND]=1;
+                s[AT]=s[ENDS+1];
+                s[DEPTH]=0;
             }
         }
     }

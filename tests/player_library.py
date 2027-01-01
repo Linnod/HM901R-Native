@@ -25,6 +25,9 @@ def flac():
             + pack('>I', 0x84000000 | len(body)) + body).ljust(512, b'\0')
 
 
+FLAC_HEADER = len(flac().rstrip(b'\0'))
+
+
 def fixture(ex):
     sd, _, size = media(ex, True)
     ext = 2048 if ex else 8
@@ -75,7 +78,8 @@ def string(text):
 
 def track_bytes(track, folder, name, size, tagged=True):
     names = ('Полёт', 'A', 'Z', 'D', 'Rock') if tagged else ('',)*5
-    info = (2020, 3, 25, 2000, 1, 1, 44100, 16, 2, 0) if tagged else (0,)*10
+    bps = (size - FLAC_HEADER) * 8000 // 2000 if tagged else 0
+    info = (2020, 3, 25, 2000, 1, 1, 44100, 16, 2, bps) if tagged else (0,)*10
     return (pack('<II', track, folder)+string(name)+pack('<Q', size)
             + b''.join(map(string, names)) + pack('<HHHIBBIBBI', *info))
 
@@ -319,19 +323,19 @@ def rebuilds(b, info, names, compressed):
     return new
 
 
-def mp4(alac, object_type=0x40):
+def mp4(alac, object_type=0x40, bps=None):
     def box(kind, data):
         return pack('>I4s',len(data)+8,kind)+data
 
     if alac:
-        cookie = pack('>IBBBBBBHIII',4096,0,24,40,10,14,2,255,0,910000,96000)
+        cookie = pack('>IBBBBBBHIII',4096,0,24,40,10,14,2,255,0,910000 if bps is None else bps,96000)
         config = box(b'alac',bytes(4)+cookie)
         timing = pack('>B19xIQ',1,96000,288000)
     else:
         def descriptor(kind, data):
             return bytes((kind,128,128,128,len(data)))+data
 
-        decoder = pack('>BB3xII',object_type,21,192000,128000)+descriptor(5,b'\x12\x10')
+        decoder = pack('>BB3xII',object_type,21,192000,128000 if bps is None else bps)+descriptor(5,b'\x12\x10')
         config = box(b'esds',bytes(4)+descriptor(3,bytes(3)+descriptor(4,decoder)))
         timing = pack('>12xII',44100,88200)
     entry = box(b'alac' if alac else b'mp4a',bytes(28)+config)
@@ -358,15 +362,27 @@ def audio_headers(board):
     data = alac[:16]+pack('>I4s',400,b'mdat')+bytes(392)+alac[16:]
     first = HEAP+35*8
     card[first],card[first+1] = data[:512],data[512:].ljust(512,b'\0')
-    for i,body in enumerate((mp4(False),asf(),mp4(False,0x6b),mp4(True)[:100])):
-        card[HEAP+(39+i)*8] = body.ljust(512,b'\0')
+    alac_zero = mp4(True, bps=0)
+    tail_moov = alac_zero[:16]+pack('>I4s',300,b'mdat')+bytes(292)+alac_zero[16:]
+    fast_moov = alac_zero+pack('>I4s',150,b'mdat')+bytes(142)
+    ogg = b'OggS\0\2'+bytes(20)+b'\1\x1e\1vorbis'+bytes(4)+pack('<BIIII',2,44100,0,192000,0)+b'\xb8\x01'
+    card[HEAP+39*8] = mp4(False).ljust(512,b'\0')
+    card[HEAP+40*8] = asf().ljust(512,b'\0')
+    card[HEAP+41*8] = mp4(False,0x6b).ljust(512,b'\0')
+    card[HEAP+42*8] = mp4(True)[:100].ljust(512,b'\0')
+    card[HEAP+43*8] = tail_moov.ljust(512,b'\0')
+    card[HEAP+44*8] = fast_moov.ljust(512,b'\0')
+    card[HEAP+45*8] = ogg.ljust(512,b'\0')
     board.insert(card)
     board.call('card_remount')
     board.command(0x23)
     board.finish()
     assert board.events[-1][0]==0x8c
-    expected = [(3000,8,10,96000,24,2,910000), (2000,8,9,44100,0,2,128000),
-                (7000,10,12,48000,16,2,160000), (0,8,0,0,0,0,0), (0,8,0,0,0,0,0)]
+    expected = [(3000,8,10,96000,24,2,392*8000//3000), (2000,8,9,44100,0,2,128000),
+                (7000,10,12,48000,16,2,160000), (0,8,0,0,0,0,0), (0,8,0,0,0,0,0),
+                (3000,8,10,96000,24,2,292*8000//3000),
+                (3000,8,10,96000,24,2,142*8000//3000),
+                (0,9,11,44100,0,2,192000)]
     for track,values in enumerate(expected,1):
         reply = board.data(board.command(3,pack('<II',1,track)))
         assert unpack_from('<IBBIBBI',reply,len(reply)-16)==values, (track,reply)
