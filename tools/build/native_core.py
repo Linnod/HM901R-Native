@@ -333,6 +333,7 @@ def compile_core(header):
                 # All are live. Without exports Zig may inline or specialize their ABI.
                 '-Wl,-u,native_prepare,-u,native_close,-u,decoder_begin,-u,decoder_step,-u,decoder_seek,-u,decoder_live_seek,-u,decoder_pause',
                 '-Wl,-u,api_command,-u,api_read,-u,api_cancel,-u,library_poll,-u,library_target,-u,transport_reply',
+                '-Wl,-u,history_poll,-u,native_clock_write,-u,native_battery_write,-u,low_battery',
                 '-Wl,-u,music_plan_start,-u,music_plan_poll,-u,music_plan_join,-u,music_plan_cancel,-u,music_plan_drop,-u,disk_read,-u,music_file_close',
                 '-Wl,-u,decoder_clock_track,-u,decoder_clock_probe,-u,clock_retry,-u,clock_fault,-u,native_continue,-u,decoder_clock_idle,-u,clock_mhz,-u,clock_bb_mhz',
                 '-Wl,-u,preload_join,-u,preload_release,-u,playback_successor,-u,library_preview,-u,preload_buffer',
@@ -341,7 +342,7 @@ def compile_core(header):
                 src/'bluetooth/radio.c', src/'audio/player.c', src/'hardware/power.c',
                 src/'hardware/i2c.c', src/'hardware/input.c', src/'bluetooth/transport.c',
                 src/'core/journal.c', src/'usb/usb_phy.c', src/'player/player_ota.c',
-                src/'player/reports.c', src/'library/library.c', src/'audio/probe.c',
+                src/'player/reports.c', src/'player/history.c', src/'library/library.c', src/'audio/probe.c',
                 fatfs.PORT/'port.c', 'ffunicode.c']
         raw = compiler.compile_elf('core', args, source_root=work)
     elf = compiler.read_elf(raw)

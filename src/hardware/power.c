@@ -337,6 +337,8 @@ static int battery_sample(unsigned now, enum BatterySample reason)
 // source pins and the CHARGE key when acquiring the LEDs after preboot.
 enum { RED=1u<<23, GREEN=1u<<25, LEDS=RED|GREEN };
 static unsigned edges, led_at, indication, full_samples, blocked, inhibited;
+int charge_complete(void) { return indication==GREEN; }
+
 static void inhibit(unsigned active)
 {
     if (active) REG(0x50030000)|=4;

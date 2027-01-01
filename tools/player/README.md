@@ -106,6 +106,26 @@ metadata stream. No artwork is transferred.
 - `diagnostics` saves raw reports and decoded JSON under `out/player/`. Select current session (0),
   previous session (1) or retained crashes (2). Inspect UART errors, drops and PCM empty restarts.
 
+## Battery history
+
+Native records the battery curve and gauge health on eMMC automatically.
+Windows and Android set UTC on connection. The CLI leaves it unchanged unless requested.
+Use `call GET_TIME` to read Unix seconds, boot UTC and source (0 unknown, 1 gauge, 2 controller).
+To set UTC from PowerShell, use `call SET_TIME ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())`.
+Each record has its own Unix time (`utc`, null if unknown) and MAX17262 count (`ticks`, null if unavailable).
+Bluetooth export retries busy pages during local playback. Wait for scans, USB sharing and OTA to finish.
+Run from the firmware directory. Omit `--pages` to check the recorder status only.
+
+```powershell
+.\tools\python.cmd tools/player/history.py --pages 12 --save out/battery-history.json
+```
+
+[history.py](history.py) checks installation ID, position and CRC. It follows up to the requested
+number of committed pages per ring, newest first. Records inside each page run oldest first.
+Keep commit order. Break the line at `first`, gaps and resets. Samples are taken every minute or
+every ten seconds below 10%. Each is queued immediately for the next safe eMMC write. Reset can
+lose uncommitted samples. Capacity and cycle counts are gauge estimates.
+
 ## Native OTA
 
 Use stable power and stopped playback. Verify GOOD, active slot, version and CRC with `status`.

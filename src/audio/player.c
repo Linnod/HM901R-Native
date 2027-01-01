@@ -177,6 +177,7 @@ void native_continue(int replacing)
 }
 
 int decoder_started(void) { return pcm.started && !pcm.error; }
+int audio_history_ready(void) { return decoder_started() && pcm_full(); }
 
 unsigned decoder_position(void)
 {

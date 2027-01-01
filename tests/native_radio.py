@@ -217,7 +217,14 @@ def check_radio(cpu, mmc, interrupt, resume, slot, disk, symbols, gauge, usb_byt
             assert len(data)==512
             disk.io(addr,data)
             return
-        allowed=0x28030<=addr<0x30000 or addr in (0x22004,0x22005)
+        if 0xe80000<=addr<0xe88000:
+            from zlib import crc32
+            ring,offset=divmod(addr-0xe80000,24576)
+            assert len(data)==512 and data[:4]==(b'BH' if ring else b'BC')+(b'I1' if offset<32 else b'T1')
+            assert crc32(data[:508])==unpack_from('<I',data,508)[0]
+            store[addr]=bytes(data)
+            return
+        allowed=0x28030<=addr<0x30000 or addr in (0x22004,0x22005,0x22006,0x22007)
         assert len(data)==512 and (0x60000<=addr<0x160000 or allowed), hex(addr)
         store[addr] = bytes(data)
 
@@ -571,7 +578,9 @@ def check_radio(cpu, mmc, interrupt, resume, slot, disk, symbols, gauge, usb_byt
             assert restored_volume()==8
             both=store.copy()
             call('SET_STARTUP_SETTINGS',*fixed)
-            assert store==both
+            # The foreground recorder may commit a verified page during the call.
+            assert all(store.get(k)==both.get(k) for k in store.keys()|both.keys()
+                       if not 0xe80000<=k<0xe88000)
             newest=max((0x22004,0x22005),key=lambda lba:unpack_from('<I',store[lba],4)[0])
             store[newest]=store[newest][:508]+bytes(4)
             assert restored_volume()==15

@@ -122,7 +122,7 @@ Routine events stay in RAM. Exception capture requires RAM to survive reset. The
 in the [journal](src/core/journal.c) at the end of eMMC.
 Decode a capture offline with `.\journal.cmd --file PATH`. For source lines add `--build out/player/checks.json` and keep the matching IMG and ELF in the reported locations.
 
-`.\battery.cmd [CSV]` opens an offline battery report for the given CSV or the latest charge or discharge log in `out/l1/`.
+[Export battery history](tools/player/README.md#battery-history) over Bluetooth. `.\battery.cmd [CSV]` opens a local CSV or the latest log in `out/l1/`.
 
 ## Testing
 

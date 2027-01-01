@@ -297,7 +297,9 @@ def check_application(folder, image, sym, disk, base_packet):
     suite.addTests(unittest.defaultTestLoader.loadTestsFromModule(publication))
     result = unittest.TextTestRunner().run(suite)
     assert result.testsRun and result.wasSuccessful()
-    player = dict(client_tests=client_tests, publication_tests=result.testsRun-client_tests, transport=player_transport.run(),
+    from tests import history_arm
+    player = dict(battery_history=history_arm.check(symbols,segment),
+                  client_tests=client_tests, publication_tests=result.testsRun-client_tests, transport=player_transport.run(),
                   library=player_library.check(symbols,segment),
                   music_plan=music_plan.check(symbols,segment),
                   preload=preload.check(symbols,segment,slot),

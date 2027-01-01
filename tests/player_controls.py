@@ -15,7 +15,7 @@ class Player(Board):
             return self.store.get(lba,bytes(512))
         if lba >= CATALOG:
             return super().read(lba)
-        assert 0x22002 <= lba <= 0x22005 or 0x28030 <= lba < 0x30000, hex(lba)
+        assert 0x22002 <= lba <= 0x22007 or 0x28030 <= lba < 0x30000, hex(lba)
         return self.store.get(lba,bytes(512))
 
     def write(self, lba, data):

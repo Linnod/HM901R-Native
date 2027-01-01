@@ -256,12 +256,14 @@ def check_charge(cpu, gauge, timer, poll, call, invoke, event, complete, ms_addr
     gauge.data.update({0x0a6c:2560,0x4d6c:100})
     charge()
     check(False)
-    assert event('CHARGING_ENABLED_CHANGED')['enabled']
-    # Keep the paused player and UART on their original clock as above.
+    # Anchor the test at key release. Listening for the event pumps
+    # the scheduler and can already advance the LED past its first edge.
     now=unpack_from('<I',cpu.mem_read(ms_addr,4))[0]
-    for i,on in enumerate((True,False,True,False),1):
-        invoke('charge_poll',now+150*i,1)
+    for i,on in enumerate((False,True,False,True,False)):
+        if i:
+            invoke('charge_poll',(now+150*i)&0xffffffff,1)
         light(on)
+    assert event('CHARGING_ENABLED_CHANGED')['enabled']
     cpu.mem_write(vbus,bytes(4))
     step(1)
     assert call('GET_STATE')['charging_enabled']

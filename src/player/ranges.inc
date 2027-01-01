@@ -19,12 +19,13 @@ static unsigned cached_lba;
 // PLAY writes to the other bank. Keep the active lookup intact until the
 // replacement queue and its session have both been committed.
 // The expanded queue is monotonic even for descending or repeated spans.
-// Store low 24 bits per page and the first page for each high byte. Keep
-// full u32 positions and one sector per lookup without two 64 KiB tables.
+// Store 22 bits per page and the first page for each high 10-bit group.
+// Four 6-bit fields share three bytes. The last read has one padding byte.
 _Static_assert(RANGE_PAGES<=65535,"page index width");
 typedef struct {
-    BYTE low[RANGE_PAGES][3];
-    uint16_t first[256];
+    uint16_t low[RANGE_PAGES];
+    BYTE middle[(RANGE_PAGES*6+7)/8+1];
+    uint16_t first[1024];
     unsigned groups;
 } RangeIndex;
 static RangeIndex indexes[2];
@@ -33,8 +34,12 @@ static void index_range(unsigned bank,unsigned i,unsigned base)
 {
     RangeIndex *r=&indexes[bank];
     if (!i) r->groups=0;
-    while (r->groups<=(base>>24)) r->first[r->groups++]=i;
-    for (unsigned j=0;j<3;j++) r->low[i][j]=base>>(8*j);
+    while (r->groups<=(base>>22)) r->first[r->groups++]=i;
+    r->low[i]=base;
+    unsigned bit=i*6, shift=bit%8;
+    BYTE *p=r->middle+bit/8;
+    uint16_t v=(ld_16(p)&~(63u<<shift))|(((base>>16)&63u)<<shift);
+    memcpy(p,&v,2);
 }
 
 static unsigned page_base(unsigned bank,unsigned i)
@@ -45,8 +50,9 @@ static unsigned page_base(unsigned bank,unsigned i)
         unsigned mid=(lo+hi)/2;
         if (r->first[mid]>i) hi=mid; else lo=mid;
     }
-    const BYTE *p=r->low[i];
-    return (lo<<24)|(p[2]<<16)|(p[1]<<8)|p[0];
+    unsigned bit=i*6;
+    unsigned mid=(ld_16(r->middle+bit/8)>>(bit%8))&63;
+    return (lo<<22)|(mid<<16)|r->low[i];
 }
 static struct {
     Playlist list;

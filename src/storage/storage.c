@@ -361,6 +361,18 @@ int native_journal_write(unsigned sector, const void *src)
     return write_verified(sector,1,src);
 }
 
+int native_clock_write(unsigned index, const void *src)
+{
+    if (index>1 || !src || !native_storage_ready()) return -1;
+    return write_verified(CLOCK_LBA+index,1,src);
+}
+
+int native_battery_write(unsigned offset, const void *src)
+{
+    if (offset>=BATTERY_HISTORY_SECTORS || !src || !native_storage_ready()) return -1;
+    return write_verified(BATTERY_HISTORY_BASE+offset,1,src);
+}
+
 int native_settings_write(unsigned index, const void *src)
 {
     if (index<2 || index>3 || !src || !native_storage_ready()) return -1;

@@ -116,11 +116,11 @@ class Api(unittest.TestCase):
             "SET_HOLD_SETTINGS": (True,)*6, "SET_PLAYBACK_SETTINGS": (3, 10, 10, True, 10),
             "SET_STARTUP_SETTINGS": (0, 15, 15, 255, 1, 2, False), "GET_LIBRARY": (0, 10),
             "GET_DIAGNOSTICS": (2,), "OTA_BEGIN": (1000, 3), "OTA_DATA": (5, b"abc"),
-            "SET_LED_SETTINGS": (0,1,2,True,False,3), "SET_DAC_MODE": (2,),
+            "SET_LED_SETTINGS": (0,1,2,True,False,3), "SET_DAC_MODE": (2,), "GET_BATTERY_HISTORY": (1, 2**40), "SET_TIME": (1800000000,),
         }
         sizes = [1,1,17,27,5,9,1,1,1,1,1,9,2,2,2,2,2,1,2,1,5,1,2,1,10,1,7,1,8,1,8,1,1,9,1,1,1,1,2,1,9,12,1,1,1,1,7]
-        sizes.extend([1, 2])
-        codes = [*range(1, 0x30), 0x35, 0x36]
+        sizes.extend([1, 2, 1, 10, 1, 5])
+        codes = [*range(1, 0x30), 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a]
         for op, name, size in zip(codes, api.COMMANDS, sizes, strict=True):
             data = api.request(name, *args.get(name, ()))
             self.assertEqual((data[0], len(data)), (op, size))

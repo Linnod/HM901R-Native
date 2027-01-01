@@ -36,7 +36,10 @@ SETTINGS = {
     "LED_SETTINGS": ("BBB??B", "gain_mode output_mode usb_mode charge_led library_led duration_s"),
     "STARTUP_SETTINGS": ("BBBBBB?", "volume_mode volume volume_limit gain output restore_mode auto_resume"),
 }
+COMMANDS.update(GET_BATTERY_HISTORY_INFO=0x37, GET_BATTERY_HISTORY=0x38, GET_TIME=0x39, SET_TIME=0x3A)
 REQUEST = {
+    "SET_TIME": ("I", "utc"),
+    "GET_BATTERY_HISTORY": ("BQ", "ring position"),
     "PLAY_INDEX": ("I", "index"),
     "GET_QUEUE": ("II", "offset limit"),
     "SEEK": ("II", "track_id position_ms"),
@@ -46,6 +49,9 @@ REQUEST = {
     **{"SET_" + name: layout for name, layout in SETTINGS.items()},
 }
 REPLY = {
+    "GET_TIME": ("IIB", "utc boot_utc source"),
+    "SET_TIME": ("I", "utc"),
+    "GET_BATTERY_HISTORY_INFO": ("IIIIQQIII", "phase error installation_id failed_sweeps curve health pending commits max_write_us"),
     "GET_DEVICE_INFO": ("IIHI", "device_id firmware_version api_version firmware_crc"),
     "GET_STATE": ("BIIBBB??BB??BIB", "playback track_id position_ms volume gain output hold shuffle "
                   "repeat battery charging charging_enabled card library_version library_stage"),
@@ -222,6 +228,10 @@ def response(name, raw):
         page["tracks"] = list(struct.unpack_from(f"<{n}I", data, 12))
         check(all(page["tracks"]), "Zero queue track ID")
         return page
+    if name == "GET_BATTERY_HISTORY":
+        check(len(data) == 512 and zlib.crc32(data[:508]) == struct.unpack_from("<I", data, 508)[0],
+              "Invalid history sector")
+        return {"data": data}
     if name in ("GET_LIBRARY", "GET_DIAGNOSTICS"):
         check(len(data) >= 4, "Missing list count")
         n, = struct.unpack_from("<I", data)

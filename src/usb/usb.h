@@ -6,7 +6,7 @@
 enum { USB_SECTORS=4096*SECTORS_PER_MIB, USB_SPLIT=0x800000-0x560000,
        USB_GAP=0x864000-0x800000 };
 _Static_assert(STORAGE_ORIGIN+STORAGE_RESERVE==0x560000,"USB disk moved");
-_Static_assert(STORAGE_RESERVE+USB_SECTORS+USB_GAP<=JOURNAL_BASE,"USB disk overlaps journal");
+_Static_assert(STORAGE_RESERVE+USB_SECTORS+USB_GAP<=BATTERY_HISTORY_BASE,"USB disk overlaps battery history");
 
 // Append only. PC names are in tools/diagnostics/journal.py.
 enum UsbStage {

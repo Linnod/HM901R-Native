@@ -634,17 +634,11 @@ __attribute__((noinline)) static void gauge_poll(unsigned now)
 
 static void gauge_report(void)
 {
-    static const BYTE registers[]={
-        MAX_REPSOC,MAX_VFSOC,MAX_VCELL,MAX_AVGVCELL,MAX_CURRENT,MAX_AVGCURRENT,
-        MAX_REPCAP,MAX_FULLCAPREP,MAX_DESIGNCAP,MAX_FULLCAPNOM,MAX_CYCLES,MAX_TEMP,
-        MAX_TTE,MAX_TTF,MAX_FSTAT,MAX_STATUS,MAX_QH,MAX_FULLSOCTHR,MAX_ICHGTERM,
-        MAX_VEMPTY,MAX_AGE,MAX_DIETEMP,MAX_VFOCV,MAX_DEVNAME,MAX_CONFIG
-    };
-    WORD result[sizeof registers];
+    WORD result[sizeof battery_registers];
     _Static_assert(sizeof result==50,"Player API v1 battery report");
-    for (unsigned i=0;i<sizeof registers;i++) {
-        int v=gauge_word(registers[i]);
-        if (v<0 || (registers[i]==MAX_FSTAT && (v&1))) { api_result(API_ERROR,0,0); return; }
+    for (unsigned i=0;i<sizeof battery_registers;i++) {
+        int v=gauge_word(battery_registers[i]);
+        if (v<0 || (battery_registers[i]==MAX_FSTAT && (v&1))) { api_result(API_ERROR,0,0); return; }
         result[i]=v;
     }
     api_result(API_OK,result,sizeof result);

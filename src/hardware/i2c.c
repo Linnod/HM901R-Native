@@ -2,6 +2,13 @@
 #include "i2c.h"
 #include "battery.h"
 #include "../core/board.h"
+
+const unsigned char battery_registers[]={
+    MAX_REPSOC,MAX_VFSOC,MAX_VCELL,MAX_AVGVCELL,MAX_CURRENT,MAX_AVGCURRENT,
+    MAX_REPCAP,MAX_FULLCAPREP,MAX_DESIGNCAP,MAX_FULLCAPNOM,MAX_CYCLES,MAX_TEMP,
+    MAX_TTE,MAX_TTF,MAX_FSTAT,MAX_STATUS,MAX_QH,MAX_FULLSOCTHR,MAX_ICHGTERM,
+    MAX_VEMPTY,MAX_AGE,MAX_DIETEMP,MAX_VFOCV,MAX_DEVNAME,MAX_CONFIG
+};
 #define REG(a) (*(volatile unsigned *)(a))
 
 #define BUS ((volatile unsigned *)0x40050000u)

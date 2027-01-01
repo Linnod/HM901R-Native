@@ -460,12 +460,22 @@ def acceptance(factory, loader, packet, sym, segment, usb_bytes, disk, *, staged
 
         # TIMER0 advances one millisecond per MMIO read, including the
         # idle accounting sample before WFI and the one on return.
+        # Discovery reads one clock or curve sector per turn. Both native_read and
+        # CMD17 service the watchdog in addition to the scheduler's kick.
+        index_reads=[]
+        scan_read=timer.scan_read
+        def discovery_read(lba):
+            if lba in (0x22006,0x22007) or 0xe80000<=lba<0xe88000:
+                index_reads.append(lba)
+            return scan_read(lba)
+        timer.scan_read=discovery_read
         sample_ticks=(~read(sym['sample'])[0] & 0xffffffff)//24000
         timer.ticks = sample_ticks+999-2
         interrupt(3)
         resume()
         assert read(sym['status']+16, 4) == (1000, 3, 4, 1), read(sym['status']+16,4)
-        assert kicks == [0x76]*(initial_kicks+1)
+        assert index_reads==[0x22007],index_reads
+        assert kicks == [0x76]*(initial_kicks+3),len(kicks)-initial_kicks
         # Cross both the 32-bit down-counter and the millisecond deadline.
         store(sym['status']+16, 0xfffffffe)
         store(sym['deadline'], 0xffffffff)
@@ -477,7 +487,9 @@ def acceptance(factory, loader, packet, sym, segment, usb_bytes, disk, *, staged
         resume()
         assert read(sym['status']+16, 4) == (1, 4, 6, 2), read(sym['status']+16,4)
         assert read(sym['deadline'], 2) == (2, 1001)
-        assert read(BOOT,9)==handoff[:9] and kicks == [0x76]*(initial_kicks+2)
+        assert index_reads==[0x22007,0xe80000],index_reads
+        assert read(BOOT,9)==handoff[:9] and kicks == [0x76]*(initial_kicks+6)
+        timer.scan_read=scan_read
 
         from tests.native_radio import check_radio
         result['exfat' if slot else 'fat32']=check_radio(cpu, timer, interrupt, resume, slot, disk, sym, gauge, usb_bytes)

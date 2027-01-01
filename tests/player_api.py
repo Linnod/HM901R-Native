@@ -38,7 +38,7 @@ def check(client, events, slot):
         invalid(name, *args)
     assert raw(bytes([0x1b, 1, 1, 1, 1, 1, 2])) == b'\x1b\x02'
     assert call('GET_TRACK_INFO', []) == {'tracks': []}
-    for op in (*range(0x30,0x35), *range(0x37,0x3a)):
+    for op in (*range(0x30,0x35), *range(0x3b,0x3d)):
         assert raw(bytes([op]))==bytes([op,1])
     for op, size in zip(range(0x30, 0x35), (57, 9, 1, 9, 5), strict=True):
         assert raw(bytes([op]) + bytes(size-1)) == bytes([op, 1])
@@ -64,6 +64,17 @@ def check(client, events, slot):
     for key in ('shuffle', 'repeat', 'charging_enabled', 'volume', 'gain', 'output'):
         command = 'SET_' + ('CHARGING' if key == 'charging_enabled' else key.upper())
         assert next(iter(call(command, state[key]).values())) == state[key]
+    invalid('SET_TIME',0)
+    invalid('SET_TIME',4102444800)
+    assert call('SET_TIME',2200000000)==dict(utc=2200000000)
+    clock=call('GET_TIME')
+    assert clock['source']==2 and 2200000000<=clock['utc']<=2200000010
+    assert 0<clock['boot_utc']<=clock['utc']
+    journal=call('GET_BATTERY_HISTORY_INFO')
+    assert journal['installation_id']==ota['installation_id'] and journal['phase']==4, journal
+    assert journal['health'] and 'session' not in journal, journal
+    page=call('GET_BATTERY_HISTORY',1,journal['health'])['data']
+    assert page[:4]==b'BHT1' and int.from_bytes(page[8:16],'little')==journal['health']
     info = call('GET_SYSTEM_INFO')
     stats = call('GET_SYSTEM_STATS')
     assert 0 < info['app_ram_used'] <= info['app_ram_total'] == 448*1024

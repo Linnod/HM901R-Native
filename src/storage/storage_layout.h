@@ -17,7 +17,7 @@ enum {
 };
 
 // Offsets are relative to unit 2, in 512-byte sectors. Only the settings
-// pages, queue, catalog banks, USB disk and diagnostic ring have writers.
+// pages, queue, catalog banks, USB disk and both journals have writers.
 enum {
     SECTORS_PER_MIB = 1024 * 1024 / 512,
     STORAGE_CAPACITY = EMMC_CAPACITY_MIB * SECTORS_PER_MIB,
@@ -25,6 +25,7 @@ enum {
     STORAGE_METADATA = 0,
     SETTINGS_LBA = STORAGE_METADATA + STORAGE_METADATA_MIB * SECTORS_PER_MIB,
     NATIVE_SETTINGS_LBA = SETTINGS_LBA + 2,
+    CLOCK_LBA = NATIVE_SETTINGS_LBA + 4,
     STORAGE_RESUME = SETTINGS_LBA + STORAGE_SETTINGS_MIB * SECTORS_PER_MIB,
     STORAGE_QUEUES = STORAGE_RESUME + STORAGE_RESUME_MIB * SECTORS_PER_MIB,
     STORAGE_PLAYLISTS = STORAGE_QUEUES + STORAGE_QUEUES_MIB * SECTORS_PER_MIB,
@@ -37,9 +38,14 @@ enum {
     STORAGE_RESERVE = STORAGE_RESERVED_BASE + STORAGE_RESERVED_MIB * SECTORS_PER_MIB,
     STORAGE_END = STORAGE_CAPACITY - STORAGE_ORIGIN,
     JOURNAL_SECTORS = 16 * SECTORS_PER_MIB,
-    JOURNAL_BASE = STORAGE_END - JOURNAL_SECTORS
+    JOURNAL_BASE = STORAGE_END - JOURNAL_SECTORS,
+    // Separate curve and gauge health rings below the diagnostic journal.
+    BATTERY_HISTORY_SECTORS = 16 * SECTORS_PER_MIB,
+    BATTERY_HISTORY_BASE = JOURNAL_BASE - BATTERY_HISTORY_SECTORS
 };
 
-_Static_assert(NATIVE_SETTINGS_LBA + 4 <= STORAGE_RESUME, "settings pages");
+_Static_assert(CLOCK_LBA + 2 <= STORAGE_RESUME, "settings pages");
 _Static_assert(CATALOG_SECTORS > 0, "empty catalog bank");
-_Static_assert(STORAGE_RESERVE <= JOURNAL_BASE, "Storage exceeds eMMC capacity");
+_Static_assert(STORAGE_RESERVE <= BATTERY_HISTORY_BASE, "Storage exceeds eMMC capacity");
+_Static_assert(STORAGE_ORIGIN + BATTERY_HISTORY_BASE == 0xE80000, "battery history moved");
+_Static_assert(STORAGE_ORIGIN + JOURNAL_BASE == 0xE88000, "diagnostic journal moved");

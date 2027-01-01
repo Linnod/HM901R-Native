@@ -4,6 +4,7 @@
 #include "../storage/storage_layout.h"
 
 #include "api.h"
+#include "history.h"
 #include "../bluetooth/transport.h"
 #include "../library/library.h"
 #include "player_data.h"
@@ -36,6 +37,18 @@ int preload_allowed(void)
 {
     return !active_format && !radio_format && !catalog_running() &&
            !ota_state() && !usb_input && usb!=SHARING;
+}
+
+unsigned history_flags(void)
+{
+    unsigned safe=0;
+    if (preload_allowed() && !open_pending && !output_uncertain && !start_pending) {
+        if (mode!=MUSIC_PLAYING) safe=HISTORY_IDLE;
+        else if (audio_history_ready()) safe=HISTORY_BUFFERED;
+    }
+    return reported_mode() | ((confirmed_gain&1)<<2) | ((output_route()&3)<<3) |
+        (usb_present()<<5) | (!charge_setting()<<6) | (!!usb_input<<7) |
+        (!!active_format<<8) | ((usb==SHARING)<<9) | (charge_complete()<<13) | safe;
 }
 
 static void resume_local(void)
@@ -167,7 +180,7 @@ int api_read(BYTE *dst,unsigned off,unsigned n)
     off-=2;
     if (reply.stream) {
         if (reply.code==GET_QUEUE) memcpy(dst,(BYTE *)&listing.page+off,n);
-        else if (reply.code==GET_DIAGNOSTICS) memcpy(dst,diagnostics()+off,n);
+        else if (reply.code==GET_DIAGNOSTICS || reply.code==GET_BATTERY_HISTORY) memcpy(dst,diagnostics()+off,n);
         else return library_read(dst,off,n);
     } else memcpy(dst,reply.data+off,n);
     return 1;
@@ -203,12 +216,13 @@ static void request_power(unsigned op)
 // zero. Variable-length requests have private streaming parsers.
 void api_command(const BYTE *p,unsigned n,unsigned offset,unsigned total)
 {
-    static const BYTE args[SET_DAC_MODE+1]={
+    static const BYTE args[SET_TIME+1]={
         [PLAY_INDEX]=4,[GET_QUEUE]=8,[SEEK]=8,[SET_SHUFFLE]=1,[SET_REPEAT]=1,[SET_VOLUME]=1,
         [SET_GAIN]=1,[SET_OUTPUT]=1,[SET_CHARGING]=1,[SET_SLEEP]=4,
         [SET_AUTO_POWER_OFF]=1,[SET_BUTTONS]=9,[SET_HOLD_SETTINGS]=6,
         [SET_PLAYBACK_SETTINGS]=7,[SET_STARTUP_SETTINGS]=7,[GET_LIBRARY]=8,
-        [GET_DIAGNOSTICS]=1,[OTA_BEGIN]=8,[SET_LED_SETTINGS]=sizeof(LedSettings),[SET_DAC_MODE]=1
+        [GET_DIAGNOSTICS]=1,[OTA_BEGIN]=8,[SET_LED_SETTINGS]=sizeof(LedSettings),[SET_DAC_MODE]=1,
+        [GET_BATTERY_HISTORY]=9,[SET_TIME]=4
     };
     if (!offset) reply.code=*p;
     unsigned op=reply.code;
@@ -233,7 +247,7 @@ void api_command(const BYTE *p,unsigned n,unsigned offset,unsigned total)
         return;
     }
     if (!last) return;
-    if (!op || (op>SET_LED_SETTINGS && op<GET_DAC_MODE) || op>SET_DAC_MODE) { api_result(API_UNKNOWN,0,0); return; }
+    if (!op || (op>SET_LED_SETTINGS && op<GET_DAC_MODE) || op>SET_TIME) { api_result(API_UNKNOWN,0,0); return; }
     if (total!=1u+args[op]) { api_result(API_INVALID,0,0); return; }
     if (op==PLAY_INDEX || (op>=PAUSE && op<=SET_OUTPUT) ||
         (op>=SET_CHARGING && op<=SET_STARTUP_SETTINGS && (op&1)) ||
@@ -258,6 +272,10 @@ void api_command(const BYTE *p,unsigned n,unsigned offset,unsigned total)
         reply.status=reply.stream=0;
         transport_reply(27);
         break;
+    case GET_TIME:
+    case SET_TIME:
+    case GET_BATTERY_HISTORY_INFO:
+    case GET_BATTERY_HISTORY: history_command(op,p); break;
     case GET_DIAGNOSTICS: diagnostic_command(p[1]); break;
     case GET_OTA_STATUS: case OTA_BEGIN: case OTA_CANCEL:
         if (op==OTA_BEGIN && !resume_clocks()) api_result(API_ERROR,0,0);
@@ -278,7 +296,7 @@ void app_start(void)
     radio_start();
 }
 
-static void shutdown_player(int reboot)
+static void shutdown_player(int reboot,int critical)
 {
     resume_clocks();
     library_shutdown();
@@ -292,6 +310,8 @@ static void shutdown_player(int reboot)
     if (!power_action && usb!=SHARING && media_ready) session_save();
     reset_radio_audio();
     close_track();
+    if (!critical && !ota_state() && !usb_input && usb!=SHARING)
+        history_poll(native_ms(),1);
     park_shutdown();
     native_stage(NS_RESET);
     __asm__ volatile("dsb" ::: "memory");
@@ -306,12 +326,13 @@ void app_poll(void)
         transport_poll(now,rep_soc);
         // A lost connection or a partial second request must not keep an
         // accepted shutdown pending indefinitely. Leave time for the ACK.
-        if (low_battery(now) || (keys_poll(now,&idle_since)&0x1000)) shutdown_player(0);
+        if (low_battery(now)) shutdown_player(0,1);
+        if (keys_poll(now,&idle_since)&0x1000) shutdown_player(0,0);
         if (now-power_at>=350 && (!transport_busy() || now-power_at>=1500)) {
             if (power_action==REBOOT && !reboot_power_ready()) {
                 power_action=0;
                 if (saved.mode) state_event();
-            } else shutdown_player(power_action==REBOOT);
+            } else shutdown_player(power_action==REBOOT,0);
         }
         return;
     }
@@ -324,11 +345,13 @@ void app_poll(void)
     if (usb_input && !usb_present()) toggle_input();
     unsigned keys=keys_poll(now,&idle_since);
     if (keys) native_log(EV_KEY,0,keys);
-    if ((keys&0x1000) || low_battery(now)) shutdown_player(0);
+    if (low_battery(now)) shutdown_player(0,1);
+    if (keys&0x1000) shutdown_player(0,0);
     gain_step();
     panel_step(now,keys);
     charge_poll(now,usb_input ? CHARGE_USB : CHARGE_LOCAL,keys);
     gauge_poll(now);
+    history_poll(now,0);
     if (usb!=SHARING && !usb_input) {
         unsigned change=transport_poll(now,rep_soc);
         if (power_action) return;
@@ -344,6 +367,6 @@ void app_poll(void)
     unsigned minutes=saved.prefs.timeout;
     if (protected || !discharging || usb_input || active_format || mode==MUSIC_PLAYING || !minutes)
         idle_since=now;
-    else if (now-idle_since>=60000*minutes) shutdown_player(0);
-    if (!protected && get_sleep(now)==~0u) shutdown_player(0);
+    else if (now-idle_since>=60000*minutes) shutdown_player(0,0);
+    if (!protected && get_sleep(now)==~0u) shutdown_player(0,0);
 }
