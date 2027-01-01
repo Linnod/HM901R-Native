@@ -12,19 +12,31 @@ Back up player and card data. Charge the player and keep power stable. Place **o
 
 ### First installation from Stock
 
+**Use a writable 4–32 GB microSDHC card formatted as FAT32 for both steps.**
+Preboot also supports microSDXC formatted as FAT32. It cannot read an installer from exFAT
+or from a standard-capacity microSD card (SDSC, 2 GB or less), even if Stock can read it.
+Formatting an SDSC card as FAT32 does not change its addressing mode.
+
 If you do not want to build locally, generate `Preboot-1.0/HM901RFW.IMG` from your verified Stock image
 in the browser with the [Preboot Web Patcher](https://linnod.github.io/HM901R-Native/).
 
-1. Start from verified Stock with `out/native-install/Preboot-1.0/HM901RFW.IMG`.
+1. **Install Preboot.** From verified Stock, copy `out/native-install/Preboot-1.0/HM901RFW.IMG`
+   to the card root, insert the card and turn on the player.
    If Stock powers down before Preboot runs, start again with that card. Allow validation
    and mirror writes to finish. First installation resets the [OTA control sectors](src/sys/provision.h).
    Treat both application slots and staging space as replaceable.
-2. Wait for two seconds of green, lights off and power release. Check that the installer is gone.
-   There is no Bluetooth service yet. With power off, put `out/native-install/Native-2.0/HM901RFW.IMG`
-   on the card. Release POWER and press again. Let the trial start and confirm.
+   Wait for two seconds of green followed by lights off. Release POWER and check that the
+   installer is gone. Preboot has no USB file transfer or Bluetooth service.
+2. **Install Native.** With power off, copy `out/native-install/Native-2.0/HM901RFW.IMG`
+   to the card root, reinsert the card and press POWER. Let the trial start and confirm.
 3. Check removal of the file, number 1, expected CRC, slot A and GOOD with the controller.
    Restart without an update, check again and rebuild the music catalog. Check volume before
    connecting headphones. Stored settings can select 64/64. A blank settings area starts at zero.
+
+**If you started with an SDSC card** and missed the green signal or found the installer
+still on the card, Preboot may already be installed. Once the player is off, try step 2
+with the full Native image on a FAT32 microSDHC card. Preboot can finish initial setup
+if both copies are intact. If Stock still starts, repeat step 1 with the microSDHC card.
 
 ### Updating an installed Native
 
