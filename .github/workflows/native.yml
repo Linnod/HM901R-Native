@@ -20,6 +20,11 @@ jobs:
   native:
     runs-on: windows-2025
     timeout-minutes: 30
+    outputs:
+      version: ${{ steps.verify.outputs.version }}
+      crc: ${{ steps.verify.outputs.crc }}
+      packet_bytes: ${{ steps.verify.outputs.packet_bytes }}
+      sha256: ${{ steps.verify.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,6 +51,7 @@ jobs:
         run: python -B -I -u -X utf8 tools/build/native.py --player --tests ci
 
       - name: Verify the tested image
+        id: verify
         shell: pwsh
         run: |
           $report = Get-Content -Raw out/player/checks.json | ConvertFrom-Json
@@ -55,6 +61,10 @@ jobs:
             throw 'The tested revision does not match the clean checkout.'
           }
           if ($hash -ne $app.sha256) { throw 'Native image differs from the accepted package.' }
+          "version=$($app.name)" >> $env:GITHUB_OUTPUT
+          "crc=$($app.crc.ToString('X8'))" >> $env:GITHUB_OUTPUT
+          "packet_bytes=$($app.packet_bytes)" >> $env:GITHUB_OUTPUT
+          "sha256=$hash" >> $env:GITHUB_OUTPUT
           "Native $($app.name) / CRC $($app.crc.ToString('X8')) / $($app.packet_bytes) bytes" >> $env:GITHUB_STEP_SUMMARY
           "SHA-256 $hash" >> $env:GITHUB_STEP_SUMMARY
 
@@ -87,3 +97,92 @@ jobs:
             out/player/Native-*/*/checks.json
             out/player/Native-*/*/*.elf
           if-no-files-found: error
+
+  release:
+    needs: native
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: native-latest-release
+      cancel-in-progress: false
+    steps:
+      - name: Download tested image
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: HM901RFW.IMG
+          path: release
+
+      - name: Download matching sources
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: native-source-${{ github.sha }}.zip
+          path: release
+
+      - name: Verify downloaded image
+        env:
+          EXPECTED_SHA256: ${{ needs.native.outputs.sha256 }}
+        run: |
+          IMG="release/HM901RFW.IMG"
+          SRC="release/native-source-${GITHUB_SHA}.zip"
+          test -f "$IMG"
+          test -f "$SRC"
+          ACTUAL="$(sha256sum "$IMG" | awk '{print toupper($1)}')"
+          if [ "$ACTUAL" != "$EXPECTED_SHA256" ]; then
+            echo "::error::Downloaded HM901RFW.IMG SHA-256 ($ACTUAL) does not match verified SHA-256 ($EXPECTED_SHA256)."
+            exit 1
+          fi
+
+      - name: Publish rolling latest pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: latest
+          VERSION: ${{ needs.native.outputs.version }}
+          CRC: ${{ needs.native.outputs.crc }}
+          PACKET_BYTES: ${{ needs.native.outputs.packet_bytes }}
+          IMG_SHA256: ${{ needs.native.outputs.sha256 }}
+        run: |
+          IMG="release/HM901RFW.IMG"
+          SRC="release/native-source-${GITHUB_SHA}.zip"
+          SRC_NAME="native-source-${GITHUB_SHA}.zip"
+          TITLE="HM901R Native latest (${VERSION})"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+
+          cat > release-notes.md <<EOF
+          Latest tested build from \`main\` commit \`${SHORT_SHA}\` (\`${GITHUB_SHA}\`).
+
+          - **Version:** \`${VERSION}\`
+          - **CRC:** \`${CRC}\`
+          - **Packet size:** \`${PACKET_BYTES}\` bytes
+          - **SHA-256 (\`HM901RFW.IMG\`):** \`${IMG_SHA256}\`
+          - **Matching sources (GPL-2.0-or-later):** \`${SRC_NAME}\`
+
+          For first-time installation from Stock, build Preboot first using the [Preboot Web Patcher](https://linnod.github.io/HM901R-Native/) and follow [INSTALL.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/INSTALL.md).
+          EOF
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            OLD_SOURCES="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name | select(startswith("native-source-") and endswith(".zip"))')"
+            gh release upload "$TAG" "$SRC" "$IMG" --repo "$GITHUB_REPOSITORY" --clobber
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG}" \
+              -f sha="$GITHUB_SHA" -F force=true
+            gh release edit "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$TITLE" \
+              --target "$GITHUB_SHA" \
+              --prerelease \
+              --notes-file release-notes.md
+            while IFS= read -r OLD; do
+              if [ -n "$OLD" ] && [ "$OLD" != "$SRC_NAME" ]; then
+                gh release delete-asset "$TAG" "$OLD" --repo "$GITHUB_REPOSITORY" --yes
+              fi
+            done <<< "$OLD_SOURCES"
+          else
+            gh release create "$TAG" "$SRC" "$IMG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "$TITLE" \
+              --prerelease \
+              --notes-file release-notes.md
+          fi

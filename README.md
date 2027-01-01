@@ -22,7 +22,8 @@ To move from verified Stock to Native without installing a compiler or build too
 
 1. Open the **[Preboot Web Patcher](https://linnod.github.io/HM901R-Native/)**.
 2. Drop your own verified Stock `HM901RFW.IMG` to build `Preboot 1.0` locally in the browser (nothing is uploaded).
-3. Follow the card installation steps in [INSTALL.md](INSTALL.md#first-installation-from-stock) to flash Preboot and then Native.
+3. Download the latest tested Native `HM901RFW.IMG` from the **[latest pre-release](https://github.com/Linnod/HM901R-Native/releases/tag/latest)**.
+4. Follow the card installation steps in [INSTALL.md](INSTALL.md#first-installation-from-stock) to flash Preboot and then Native.
 
 ## Documentation
 
