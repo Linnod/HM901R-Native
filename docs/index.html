@@ -62,6 +62,12 @@
       padding: 1.25rem;
       margin-bottom: 1rem;
     }
+    .card-warning {
+      border-left: 5px solid var(--warn);
+      background: color-mix(in srgb, var(--warn) 9%, var(--card));
+    }
+    .card-warning strong { display: block; margin-bottom: 0.35rem; }
+    .card-warning a { color: inherit; }
     .dropzone {
       display: block;
       border: 2px dashed var(--border);
@@ -151,6 +157,14 @@
       Build <code>Preboot/HM901RFW.IMG</code> from your local Stock image entirely in the browser.
       Nothing is uploaded.
     </p>
+
+    <aside class="card card-warning">
+      <strong>Use a 4–32 GB microSDHC card formatted as FAT32 for both steps.</strong>
+      Avoid cards of 2 GB or less (SDSC). Stock may install Preboot from one, but Preboot
+      cannot read it to install Native, even with FAT32. MicroSDXC also works with FAT32.
+      Preboot cannot install from exFAT.
+      <a href="https://github.com/Linnod/HM901R-Native/blob/main/INSTALL.md#first-installation-from-stock">How to install or resume after using SDSC</a>
+    </aside>
 
     <section class="card" id="recipe-card">
       <div class="row">
