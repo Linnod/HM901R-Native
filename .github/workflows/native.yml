@@ -36,7 +36,7 @@ jobs:
           key: native-downloads-${{ runner.os }}-${{ hashFiles('tools/build/build.py', 'tools/build/compiler.py', 'tools/diagnostics/fatfs.py') }}
 
       # Invoke the same builder as build.cmd with the interpreter selected above.
-      - name: Build Native and run tests without Stock
+      - name: Build firmware and run tests
         env:
           NATIVE_DIFF_BASE: ${{ github.event.pull_request.base.sha || (github.event_name == 'push' && github.ref_type == 'branch' && github.event.before) || '' }}
         run: python -B -I -u -X utf8 tools/build/native.py --player --tests ci
