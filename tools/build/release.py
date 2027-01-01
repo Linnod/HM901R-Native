@@ -123,7 +123,7 @@ def native_sources(root, blobs, cache):
     for path in blobs:
         name = path.relative_to(root).as_posix()
         if (name.startswith(('src/', 'tools/', 'tests/', 'emulator/', 'LICENSES/'))
-                or name in ('README.md', 'LICENSE', 'build.cmd', 'battery.cmd', 'journal.cmd',
+                or name in ('README.md', 'INSTALL.md', 'BUILDING.md', 'LICENSE', 'build.cmd', 'battery.cmd', 'journal.cmd',
                             'firmware/manifest.toml', '.github/workflows/native.yml')):
             files[name] = path.read_bytes()
     for name in ('LICENSE', 'LICENSES/decoders.md', 'LICENSES/Zig-MIT.txt',

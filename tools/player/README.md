@@ -1,7 +1,7 @@
 # HM901R Player API client
 
 Use [client.py](client.py) with firmware implementing [Player API v1](api.py)
-and the [binary SPP transport](transport.py). See the [firmware guide](../../README.md) for card installation.
+and the [binary SPP transport](transport.py). See the [installation guide](../../INSTALL.md) for card installation.
 
 ## Start in PowerShell
 
@@ -130,7 +130,7 @@ lose uncommitted samples. Capacity and cycle counts are gauge estimates.
 
 Use stable power and stopped playback. Verify GOOD, active slot, version and CRC with `status`.
 Check that the card has no competing update. Use a trusted Native application package for the
-[installed loader](../../README.md#updating-an-installed-native). A delta requires the exact base.
+[installed loader](../../INSTALL.md#updating-an-installed-native). A delta requires the exact base.
 After a successful `.\build.cmd --player`, compare the full IMG SHA-256 with `out/player/checks.json`.
 Keep the previous full package. Two builds of one version may have different CRCs. Use status with the optional `--build out/player/checks.json` to match a verified local build by version and CRC. To stage the tested file run
 
