@@ -2,8 +2,6 @@ name: Native firmware
 
 on:
   push:
-    paths-ignore:
-      - '**.md'
   pull_request:
     paths-ignore:
       - '**.md'
@@ -13,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: native-${{ github.event.pull_request.number || github.ref }}
+  group: native-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -21,6 +19,13 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 30
     outputs:
+      native: ${{ steps.pack.outputs.native }}
+      preboot: ${{ steps.pack.outputs.preboot }}
+      installer: ${{ steps.pack.outputs.installer }}
+      native_sha: ${{ steps.pack.outputs.native_sha }}
+      preboot_sha: ${{ steps.pack.outputs.preboot_sha }}
+      installer_sha: ${{ steps.pack.outputs.installer_sha }}
+      source_sha: ${{ steps.source.outputs.sha }}
       version: ${{ steps.verify.outputs.version }}
       crc: ${{ steps.verify.outputs.crc }}
       packet_bytes: ${{ steps.verify.outputs.packet_bytes }}
@@ -45,10 +50,11 @@ jobs:
           key: native-downloads-${{ runner.os }}-${{ hashFiles('tools/build/build.py', 'tools/build/compiler.py', 'tools/diagnostics/fatfs.py') }}
 
       # Invoke the same builder as build.cmd with the interpreter selected above.
-      - name: Build firmware and run tests
+      - name: Build and verify the three packages
+        id: pack
         env:
           NATIVE_DIFF_BASE: ${{ github.event.pull_request.base.sha || (github.event_name == 'push' && github.ref_type == 'branch' && github.event.before) || '' }}
-        run: python -B -I -u -X utf8 tools/build/native.py --player --tests ci
+        run: python -B -I -u -X utf8 tools/build/packages.py
 
       - name: Verify the tested image
         id: verify
@@ -72,7 +78,12 @@ jobs:
         run: python -B -I -u -X utf8 tools/build/preboot_patch.py --check
 
       - name: Package Native sources and license notices
-        run: python -B -I -u -X utf8 tools/build/release.py
+        id: source
+        run: |
+          python -B -I -u -X utf8 tools/build/release.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash "out/player/native-source-$env:GITHUB_SHA.zip").Hash
+          "sha=$hash" >> $env:GITHUB_OUTPUT
 
       - name: Upload matching sources before the binaries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -88,11 +99,34 @@ jobs:
           archive: false
           if-no-files-found: error
 
+      - name: Upload native ZIP
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ steps.pack.outputs.native_path }}
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload preboot ZIP
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ steps.pack.outputs.preboot_path }}
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload installer ZIP
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ steps.pack.outputs.installer_path }}
+          archive: false
+          if-no-files-found: error
+
       - name: Upload reports and matching debug files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-evidence-${{ github.sha }}
           path: |
+            ${{ steps.pack.outputs.folder }}/checks.json
+            ${{ steps.pack.outputs.folder }}/compact.elf
             out/player/checks.json
             out/player/Native-*/*/checks.json
             out/player/Native-*/*/*.elf
@@ -123,14 +157,44 @@ jobs:
           path: release
           skip-decompress: true
 
-      - name: Verify downloaded image
+      - name: Download native ZIP
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.native.outputs.native }}
+          path: release
+          skip-decompress: true
+
+      - name: Download preboot ZIP
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.native.outputs.preboot }}
+          path: release
+          skip-decompress: true
+
+      - name: Download installer ZIP
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.native.outputs.installer }}
+          path: release
+          skip-decompress: true
+
+      - name: Verify downloaded assets
         env:
+          SOURCE_SHA: ${{ needs.native.outputs.source_sha }}
+          NATIVE: ${{ needs.native.outputs.native }}
+          PREBOOT: ${{ needs.native.outputs.preboot }}
+          INSTALLER: ${{ needs.native.outputs.installer }}
+          NATIVE_SHA: ${{ needs.native.outputs.native_sha }}
+          PREBOOT_SHA: ${{ needs.native.outputs.preboot_sha }}
+          INSTALLER_SHA: ${{ needs.native.outputs.installer_sha }}
           EXPECTED_SHA256: ${{ needs.native.outputs.sha256 }}
         run: |
           IMG="release/HM901RFW.IMG"
           SRC="release/native-source-${GITHUB_SHA}.zip"
           test -f "$IMG"
           test -f "$SRC"
+          printf '%s  %s\n' "$SOURCE_SHA" "$SRC" "$NATIVE_SHA" "release/$NATIVE" | sha256sum --check
+          printf '%s  %s\n' "$PREBOOT_SHA" "release/$PREBOOT" "$INSTALLER_SHA" "release/$INSTALLER" | sha256sum --check
           ACTUAL="$(sha256sum "$IMG" | awk '{print toupper($1)}')"
           if [ "$ACTUAL" != "$EXPECTED_SHA256" ]; then
             echo "::error::Downloaded HM901RFW.IMG SHA-256 ($ACTUAL) does not match verified SHA-256 ($EXPECTED_SHA256)."
@@ -140,6 +204,9 @@ jobs:
       - name: Publish rolling latest pre-release
         env:
           GH_TOKEN: ${{ github.token }}
+          NATIVE: ${{ needs.native.outputs.native }}
+          PREBOOT: ${{ needs.native.outputs.preboot }}
+          INSTALLER: ${{ needs.native.outputs.installer }}
           TAG: latest
           VERSION: ${{ needs.native.outputs.version }}
           CRC: ${{ needs.native.outputs.crc }}
@@ -161,12 +228,19 @@ jobs:
           - **SHA-256 (\`HM901RFW.IMG\`):** \`${IMG_SHA256}\`
           - **Matching sources (GPL-2.0-or-later):** \`${SRC_NAME}\`
 
-          For first-time installation from Stock, build Preboot first using the [Preboot Web Patcher](https://linnod.github.io/HM901R-Native/) and follow [INSTALL.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/INSTALL.md).
+          Use \`$NATIVE\` or the raw IMG to update Native. Extract one HM901RFW.IMG to a FAT32 card. Follow [INSTALL.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/INSTALL.md).
+          From Stock, use $INSTALLER to install both components in one step. Use $PREBOOT only to update a compact-capable loader. Loader 380A1F30 rejects it.
+
+          This automated pre-release passed PC checks. Hardware testing is separate.
           EOF
 
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          PACKAGES=("release/$NATIVE" "release/$PREBOOT" "release/$INSTALLER")
+          printf '\nZIP SHA-256\n\n' >> release-notes.md
+          sha256sum "${PACKAGES[@]}" | sed 's|  release/|  |;s/^/    /' >> release-notes.md
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            OLD_SOURCES="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name | select(startswith("native-source-") and endswith(".zip"))')"
-            gh release upload "$TAG" "$SRC" "$IMG" --repo "$GITHUB_REPOSITORY" --clobber
+            OLD_ASSETS="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name | select(test("^(native-source-[0-9a-f]+|(Native|Preboot|Installer)-[0-9.-]+)[.]zip$"))')"
+            gh release upload "$TAG" "$SRC" "$IMG" "${PACKAGES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
             gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG}" \
               -f sha="$GITHUB_SHA" -F force=true
             gh release edit "$TAG" \
@@ -176,12 +250,12 @@ jobs:
               --prerelease \
               --notes-file release-notes.md
             while IFS= read -r OLD; do
-              if [ -n "$OLD" ] && [ "$OLD" != "$SRC_NAME" ]; then
+              if [ -n "$OLD" ] && [ ! -f "release/$OLD" ]; then
                 gh release delete-asset "$TAG" "$OLD" --repo "$GITHUB_REPOSITORY" --yes
               fi
-            done <<< "$OLD_SOURCES"
+            done <<< "$OLD_ASSETS"
           else
-            gh release create "$TAG" "$SRC" "$IMG" \
+            gh release create "$TAG" "$SRC" "$IMG" "${PACKAGES[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
               --title "$TITLE" \

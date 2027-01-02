@@ -76,7 +76,7 @@ static int speed_command(host h, word cmd, word arg)
 
 static int sd_width(word wide)
 {
-    if (!speed_command(SD, 55, fs.rca) || !(SD[RESP]&32) ||
+    if (!speed_command(SD, 55, sd_rca) || !(SD[RESP]&32) ||
         !speed_command(SD, 6, wide ? 2 : 0)) return 0;
     SD[WIDTH] = wide;
     return 1;
@@ -109,6 +109,7 @@ static int same_read(host h, word lba)
    Re-select the card on a failed switch, including a lost response. */
 static int speed_sd(void)
 {
+    if (sdsc) return 1; /* Keep the initial one-bit bus and clock on SDSC. */
     word sectors = capacity;
     speed.sd_pins = SD_MUX & 63;
     if (!transfer(SD, 17, fs.entry, verify)) return 0;
@@ -125,7 +126,6 @@ static int speed_sd(void)
         if (ok) return speed.sd = 1;
         SD_MUX = 0x003f0000 | speed.sd_pins;
         if (start_card(SD) != 1 || capacity != sectors) return 0;
-        fs.rca = SD[ARG];
         if (!same_read(SD, fs.entry)) return 0;
         if (!hs) return 1;
     }

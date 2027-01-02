@@ -11,6 +11,7 @@
 typedef unsigned word;
 #define REG(a) (*(volatile word *)(a))
 #define BOOT ((const volatile word *)NATIVE_HANDOFF)
+#include "../sys/pmu_log.h"
 extern word stack_bottom[], stack_top[];
 
 static word page_crc(const JournalPage *p)
@@ -56,10 +57,7 @@ static int valid_log(const LogSession *s)
 void start_log(void)
 {
     // Verify the bridge, both PMU SRAM banks and the address map before access.
-    if ((REG(0x40180080)&0x2040) || (REG(0x401800a0)&1) ||
-        (REG(0x40180094)&0x1c9) || (REG(0x401800cc)&0x28) ||
-        (REG(0x50020010)&1) || (REG(0x50020014)&1) || (REG(0x50020080)&5) ||
-        (REG(0x500100c4)&0x100)) return;
+    if (!log_ram_ready()) return;
     if (valid_log(&current_log)) {
         previous_log.magic=0;
         memcpy(&previous_log,&current_log,__builtin_offsetof(LogSession,magic));

@@ -14,13 +14,18 @@ static void make_root(word id)
     header[127] = ~id;
 }
 
+static int root_valid(const word *p)
+{
+    if (p[0]!=FULL_MAGIC || p[1]!=FULL_FAMILY || p[2]!=FULL_END ||
+        !p[3] || p[127]!=~p[3]) return 0;
+    for (word i=4;i<127;i++) if (p[i]) return 0;
+    return 1;
+}
+
 static int provision(void)
 {
     if (!read_sector(FULL_ROOT, page)) goto fail;
-    make_root(page[3]);
-    word j = 0;
-    while (j < 128 && header[j] == page[j]) j++;
-    if (j == 128 && page[3]) {
+    if (root_valid(page)) {
         installation = page[3];
         return full_owned = 1;
     }
@@ -48,12 +53,12 @@ static int provision(void)
     /* Only these selectors can publish an application, a staged transfer
        or a cached startup checksum. No payload reads or bulk formatting. */
     static const word selectors[] = { FULL_A, FULL_B, FULL_STAGE, FULL_END-2, FULL_END-1 };
-    for (j = 0; j < 128; j++) buffer[j] = 0;
+    for (word j = 0; j < 128; j++) buffer[j] = 0;
     full_owned = 1;
     for (word i = 0; i < sizeof(selectors)/sizeof(*selectors); i++) {
         word lba = selectors[i];
         if (!transfer(MMC, 24, lba, buffer) || !read_sector(lba, verify)) goto fail;
-        for (j = 0; j < 128; j++) if (verify[j]) goto fail;
+        for (word j = 0; j < 128; j++) if (verify[j]) goto fail;
     }
     make_root(identity);
     if (!persist(FULL_ROOT, header)) goto fail;

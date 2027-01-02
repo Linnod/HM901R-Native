@@ -209,6 +209,7 @@ def check_radio(cpu, mmc, interrupt, resume, slot, disk, symbols, gauge, usb_byt
     cpu.hook_add(uc.UC_HOOK_MEM_READ | uc.UC_HOOK_MEM_WRITE, fifo, begin=uart, end=uart+0x7c)
     assert unpack_from('<I', cpu.mem_read(uart,4))[0] == 13
     store = mmc.settings.copy()
+    store.update(disk.boot_log)
     mmc.scan_read = lambda addr: disk.io(addr) if wire.START <= addr < wire.END else store.get(addr, bytes(512))
     mmc.single_write = True
 

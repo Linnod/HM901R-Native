@@ -8,13 +8,15 @@ SECTIONS {
         . = ALIGN(4);
     }
     ASSERT(. <= 0x03086D20, "reset stub overlaps next Stock module")
-    .resident 0x03009000 : AT(0x03060100) {
+    /* Inside the first Stock preload, beyond its fixed version field. */
+    .resident 0x03009000 : AT(0x03065000) {
         resident_start = .;
         *(.early) *(.text*) *(.rodata*)
         . = ALIGN(4);
         resident_end = .;
     }
     resident_src = LOADADDR(.resident);
+    ASSERT(resident_src + SIZEOF(.resident) <= 0x0308487C, "resident overlaps reset stub")
     .work (NOLOAD) : { *(.work) }
     ASSERT(. <= 0x03010000, "preboot overlaps transfer buffers")
     .scratch 0x03010000 (NOLOAD) : { *(.scratch*) }

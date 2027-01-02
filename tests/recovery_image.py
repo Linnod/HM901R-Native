@@ -79,9 +79,11 @@ class Port:
     """Immediate completion model. One FIFO word per CPU access."""
     def __init__(self, cpu, addr, storage, mode):
         self.sd = addr == SD
+        self.sdsc = None
         if not self.sd:
             # One millisecond per TIMER0 sample, independently of host CPU time.
             self.ticks = 0
+            self.release_at = None
             self.trim = []
             self.busy = 0
             self.trimmed = False
@@ -93,6 +95,7 @@ class Port:
         self.trace = None
         self.commands = []
         self.writes = []
+        self.prefill = bytearray()
         self.index = self.words = 128
         self.block_count = None
         self.pending = None
@@ -111,6 +114,8 @@ class Port:
             assert cpu.mem_read(0x40180080, 4) == WORD.pack(1 << 27)
             assert cpu.mem_read(0x401800a0, 4) == WORD.pack(1 << 30)
         self.ticks += 1
+        if self.ticks == self.release_at:
+            self.card.reg[18] &= ~512
         cpu.mem_write(addr, WORD.pack(~(self.ticks * 24000) & 0xffffffff))
 
     def read(self, cpu, off, size, ctx):
@@ -127,22 +132,45 @@ class Port:
             if self.sd and self.cmd==18:
                 self.reg[17] |= 1<<14
             self.reg[18] = 4
+            if self.sdsc=='reject_prefill' and self.arg==2049 and 24 not in self.commands:
+                # One stale word before the first FSInfo write.
+                self.prefill += WORD.pack(0xdeadbeef)
+                self.reg[18] = 1<<17
         return value
 
     def write(self, cpu, off, size, value, ctx):
         if off == 512:
+            if self.sdsc and self.index == self.words:
+                assert self.sd and self.retire and len(self.prefill) < 128
+                self.prefill += WORD.pack(value)
+                self.reg[18] = (len(self.prefill)//4 << 17) | (8 if len(self.prefill)==128 else 0)
+                return
             assert self.index < self.words and self.cmd in (24,25)
+            if self.sdsc:
+                assert self.reg[17] & 16 and self.index < self.tx_limit
             WORD.pack_into(self.data, self.index*4, value)
             self.index += 1
             if self.index == self.words:
                 self.reg[17] |= 8
                 if self.sd:
                     assert self.cmd==24 and self.retire and self.arg in self.storage
+                    self.reg[18] = 4
                     if self.arg==self.fail_write:
+                        if self.sdsc == 'slow_cleanup':
+                            self.fail_write = None
                         self.reg[17] |= 0x80
                         return
                     self.storage[self.arg]=bytes(self.data)
                     self.writes.append(self.arg)
+                    if self.sdsc in ('late_dat0', 'stuck_dat0'):
+                        # The promotion timer must still be running at DTO,
+                        # before sdsc_ready takes its first timestamp.
+                        assert WORD.unpack(cpu.mem_read(0x400e0010, 4))[0] == 1
+                    if self.sdsc in ('late_dat0', 'stuck_dat0') and len(self.writes)==3:
+                        self.reg[18] = 0xc306
+                        self.clock.busy_start = self.clock.ticks
+                        if self.sdsc == 'late_dat0':
+                            self.clock.release_at = self.clock.ticks + 10000
                     return
                 if self.cmd==25 or getattr(self,'single_write',False):
                     self.pending=self.arg
@@ -160,8 +188,16 @@ class Port:
             return
         assert size == 4
         r = self.reg
+        if self.sdsc and off == 0 and value & 2:
+            self.prefill.clear()
+            r[18] = 4
         if off == 68:
             r[17] &= ~value
+            if self.sdsc and value==16 and self.cmd==24:
+                assert self.index == self.tx_limit
+                if self.index < self.words:
+                    self.tx_limit += 16
+                    r[17] |= 16
             if value==32 and self.cmd==18 and self.index<self.words:
                 r[17]|=32 if self.words-self.index>16 else 8
             if value==16 and self.cmd==25 and self.index<self.words:
@@ -175,6 +211,12 @@ class Port:
             return
         assert r[1] == r[4] == 1 and self.index == self.words
         cmd, arg = self.cmd, self.arg = value & 63, r[10]
+        if self.sdsc in ('late_dat0', 'stuck_dat0'):
+            assert not r[18] & 512
+        if self.sdsc and cmd in (17, 18, 24):
+            assert self.block_len == 512 and arg % 512 == 0
+            assert arg + r[8] <= 1 << 30 and not self.width and not self.high
+            arg = self.arg = arg // 512
         if cmd:
             assert r[6] == self.width
         if self.width and cmd in (8, 17, 18, 24, 25):
@@ -191,6 +233,7 @@ class Port:
         if cmd == 0:
             assert value & 0x8000 and r[2] == 30
             self.width = self.high = 0
+            self.block_len = None
             self.selected = False
         elif cmd == 6:
             assert self.selected and not self.pending
@@ -228,18 +271,28 @@ class Port:
                 self.pending='switch'
         elif cmd == 8 and self.sd:
             assert arg == 0x1AA
-            if self.mode in ('absent', 'fallback', 'no_probe'):
+            if self.mode in ('absent', 'fallback', 'no_probe') or self.sdsc == 'legacy':
                 r[17] = 0x104
             else:
                 r[12] = arg
         elif cmd == 55:
             assert self.sd
             r[12] = 32
+            if self.mode in ('absent', 'fallback', 'no_probe'):
+                r[17] = 0x104
         elif cmd in (1, 41):
             assert (cmd == 41) == self.sd
             if self.sd:
                 assert self.commands[-2] == 55
             r[12] = 0xC0FF8000
+            if self.sdsc:
+                assert arg == (0x00FF8000 if self.sdsc == 'legacy' else 0x40FF8000)
+                r[12] = 0x80FF8000
+        elif cmd == 16:
+            assert self.sdsc and self.selected and arg == 512
+            self.block_len = arg
+            if self.sdsc == 'bad_length':
+                r[12] |= 1 << 29
         elif cmd == 3:
             r[12] = 0x12340000 if self.sd else 0x900
         elif cmd in (7, 9):
@@ -247,6 +300,14 @@ class Port:
             self.selected = cmd == 7
             capacity = getattr(self,'sd_capacity',0x200000)//1024-1
             r[15], r[14], r[13] = 1 << 30, capacity >> 16, (capacity & 65535) << 16
+            if self.sdsc and cmd == 9:
+                # 1 GiB CSD v1 with 1024-byte native blocks, or 512 for SD 2.0.
+                length = 10 if self.sdsc == 'legacy' else 9
+                size = (1 << (30 - length - 9)) - 1
+                csd = (length << 80) | (size << 62) | (7 << 47)
+                r[12:16] = struct.unpack('<4I', csd.to_bytes(16, 'little'))
+                if self.sdsc == 'bad_csd':
+                    r[15] = 1 << 30
         elif cmd in (35, 36, 38):
             assert not self.sd and self.selected and not self.pending and not self.writes
             pair = (cmd, arg)
@@ -263,8 +324,20 @@ class Port:
                     self.on_trim(cpu)
         elif cmd==13 and self.sd:
             assert self.selected and arg==0x12340000 and not self.pending
-            if self.mode in ('absent','replaced'):
+            if self.mode in ('absent','replaced') or (self.sdsc == 'lost_session' and self.commands.count(13)==1):
                 r[17]=0x104
+            elif self.sdsc == 'slow_cleanup' and self.commands[-2] == 24:
+                r[12] = 0xe00  # Still programming after DTO.
+            elif self.sdsc == 'delayed_status' and self.writes:
+                # The sector is already on the card. Do not repeat CMD24.
+                if self.commands[-2] == 24:
+                    r[17] = 0x104 if len(self.writes) == 1 else 0x44
+                elif self.commands[-3] == 24:
+                    r[12] = 0x800  # TRAN without READY_FOR_DATA
+            elif self.sdsc == 'stuck_program' and self.writes:
+                r[12] = 0xe00
+            elif self.sdsc == 'protected' and self.writes:
+                r[12] |= 1 << 26  # WP_VIOLATION
         elif cmd==23:
             assert self.selected and not self.sd and not self.pending
             assert arg in (16,0x80000001)
@@ -312,7 +385,25 @@ class Port:
             r[18] = 0
             if self.sd:
                 assert cmd == 17 or (cmd == 24 and getattr(self,'retire',False))
+                if self.sdsc == 'slow_cleanup' and cmd == 17 and self.commands[-3:] == [13,13,17]:
+                    self.index = self.words
+                    r[17] = 0x84  # First readback fails.
+                    return
                 self.data = self.storage[arg] if cmd==17 else bytearray(512)
+                if self.sdsc and cmd==24:
+                    assert len(self.prefill)==128 and value==0xa0002758
+                    if self.sdsc=='reject_prefill' and self.commands.count(24)==1:
+                        self.index = self.words
+                        r[18] = (32<<17) | 8
+                        r[17] = 0x104
+                        return
+                    self.data[:128] = self.prefill
+                    self.prefill.clear()
+                    self.index, self.tx_limit = 32, 48
+                    r[18] = 16<<17
+                    r[17] |= 16
+                elif self.sdsc and cmd==17:
+                    assert not self.prefill
                 if self.width and cmd==17 and (self.profile=='bad_wide_data' or
                                                self.profile=='bad_hs_data' and self.source==5):
                     self.data=bytes([self.data[0]^1])+self.data[1:]
@@ -433,13 +524,13 @@ class InstalledPreboot:
 def machine_model(image, slots, card, vector, mode):
     u = uc.Uc(uc.UC_ARCH_ARM, uc.UC_MODE_THUMB | uc.UC_MODE_MCLASS)
     u.mem_map(0x03000000, 0xA0000)
-    for addr in (0xE000E000, 0x40120000, 0x40180000, 0x50010000):
+    for addr in (0xE000E000, 0x40120000, 0x40180000, 0x50010000, 0x50020000):
         u.mem_map(addr, 4096, uc.UC_PROT_READ | uc.UC_PROT_WRITE)
     if isinstance(image, InstalledPreboot):
         assert vector == '0B'
         sp, pc, vtor = image.preload(u)
     else:
-        layout = preload_layout(image)
+        layout = preload_layout(image, compact=len(image) == 0x6004)
         for span in layout['spans'].values():
             start, off = span['ram'], span['img']
             n = span['end'] - start
@@ -449,13 +540,14 @@ def machine_model(image, slots, card, vector, mode):
     u.mem_write(0x40120000, WORD.pack(1))
     sd = Port(u, SD, card_image(card, mode), mode if card else 'absent')
     mmc = Port(u, MMC, slots, mode)
+    sd.clock, mmc.card = mmc, sd
     u.reg_write(arm.UC_ARM_REG_SP, sp)
     u.mem_write(0xE000ED08, WORD.pack(vtor))
     return u, sd, mmc, sp, pc
 
 
 def cold(image, sym, card, mode, *, banks=None, snapshots=None, system=None, self_update=False,
-         profile='normal'):
+         profile='normal', sdsc=None, deferred_cleanup=False, card_after=None, legacy_led=False):
     """Run Reset_Handler with fresh RAM. Accelerate bulk 512-byte I/O only.
     Start, busy, TRIM, status and selected descriptor commands use the FIFO.
     """
@@ -472,10 +564,11 @@ def cold(image, sym, card, mode, *, banks=None, snapshots=None, system=None, sel
     original = list(map(bytes, banks))
     before = system.copy()
     cpu, sd, mmc, sp, pc = machine_model(image, banks, card, '0A' if mode == 'other' else '0B', mode)
+    sd.sdsc = sdsc
     assert 'resident_start' in sym
     update_clocks(cpu,sd,mmc,profile)
     directory = 2048+32+1024+7*8
-    sd.retire = not self_update
+    sd.retire = not deferred_cleanup
     sd.fail_write = directory if mode == 'cleanup_error' else None
     assert pc == sym['Reset_Handler']
     for addr in (0x50030000, 0x40160000):
@@ -486,8 +579,11 @@ def cold(image, sym, card, mode, *, banks=None, snapshots=None, system=None, sel
     events, leds, reads, writes = [], [], [0, 0], []
     kicks = 0
     target = card[:-4]
-    state = ['lite' if b == image[:-4] else 'target' if b == target else 'incomplete' for b in banks]
-    changed = [[i for i in range(16, SECTORS, 16)
+    # A compact update owns only the prefix. Check every preserved tail byte.
+    targets = [target + b[len(target):] for b in original]
+    state = ['lite' if b.startswith(image[:-4]) else 'target' if b == t else 'incomplete'
+             for b, t in zip(banks, targets)]
+    changed = [[i for i in range(16, len(target)//512, 16)
                 if b[512*i:512*i+8192] != target[512*i:512*i+8192]] for b in original]
     first_commit = 32 + 16*len(changed[1])
     checkpoints = (1, 17, first_commit-15, first_commit-1, first_commit)
@@ -525,7 +621,7 @@ def cold(image, sym, card, mode, *, banks=None, snapshots=None, system=None, sel
     def trim(u):
         assert not self_update, 'preboot updates must never trim Lite Storage'
         assert mmc.trim == TRIM and not writes and banks == original
-        assert min(reads) >= SECTORS  # Both a complete file and a surviving bank.
+        assert reads[0] >= SECTORS and reads[1] >= (len(image)-4)//512  # Both a complete file and a surviving bank.
         # A cut during busy may lose only a subset. This is ordinary
         # TRIM with the tested zero read value, never secure erasure.
         for key in system:
@@ -542,9 +638,10 @@ def cold(image, sym, card, mode, *, banks=None, snapshots=None, system=None, sel
             assert mmc.trimmed and mmc.trim == TRIM
         if not writes and mode not in ('reject', 'repeat'):
             fast = profile not in ('standard','bad_hs','no_lock','narrow')
-            assert sd.reg[6] == (0 if profile=='narrow' else 1)
+            assert sd.reg[6] == (0 if sdsc or profile=='narrow' else 1)
             assert mmc.reg[6] == (0 if profile=='narrow' else 1 if profile=='four' else 65536)
-            assert sd.source == mmc.source == (5 if fast else 128)
+            assert mmc.source == (5 if fast else 128)
+            assert sd.source == (128 if sdsc else mmc.source)
 
     def written(slot, pos, number):
         check_write()
@@ -558,7 +655,7 @@ def cold(image, sym, card, mode, *, banks=None, snapshots=None, system=None, sel
         elif banks[slot][:512] == b'\xff'*512:
             state[slot] = 'incomplete'
         else:
-            assert banks[slot] == target
+            assert banks[slot] == targets[slot]
             state[slot] = 'target'
         if snapshots is not None and len(writes) in checkpoints:
             snapshots[len(writes)] = ([b.copy() for b in banks], system.copy())
@@ -595,6 +692,7 @@ def cold(image, sym, card, mode, *, banks=None, snapshots=None, system=None, sel
     mmc.get_blocks = mirror_block
     mmc.put_blocks = lambda lba, data: mirror_block(lba, 16, data)
 
+    boot_log = {}
     def transfer(u, addr, n, ctx):
         host, cmd, lba, ptr = u.reg_read_batch(regs)
         if cmd in (18, 25):
@@ -614,7 +712,8 @@ def cold(image, sym, card, mode, *, banks=None, snapshots=None, system=None, sel
         ok = 1
         if host == SD:
             if cmd == 24:
-                assert sd.retire and banks == [target, target] and mmc.trimmed
+                assert sd.retire and banks == targets and not events
+                assert mmc.trimmed == (not self_update)
                 return
             assert cmd == 17
             reads[0] += 1
@@ -622,6 +721,13 @@ def cold(image, sym, card, mode, *, banks=None, snapshots=None, system=None, sel
                 ok = 0
             else:
                 u.mem_write(ptr, bytes(sd.storage[lba]))
+        elif 0xe7e000 <= lba < 0xe80000:
+            assert cmd in (17,24)
+            if cmd==24:
+                assert int.from_bytes(u.mem_read(sym["journal_target"],4),"little")==lba
+                boot_log[lba]=bytes(u.mem_read(ptr,512))
+            else:
+                u.mem_write(ptr,boot_log.get(lba,bytes(512)))
         elif lba >= START:
             assert START <= lba < END and cmd == 17
             u.mem_write(ptr, system.get(lba, bytes(512)))
@@ -664,6 +770,8 @@ def cold(image, sym, card, mode, *, banks=None, snapshots=None, system=None, sel
     start = perf_counter()
     cpu.emu_start(pc, 0x0307a606, timeout=180000000)
     assert kicks and bool(cpu.mem_read(0x50030000, 1)[0] & 64) == (mode!='cleanup_error')
+    if card_after is not None:
+        card_after.update(sd.storage)
     if sd.retire and mode in ('restore', 'other', 'retry'):
         assert sd.writes[0] == directory and sd.storage[directory][32] == 0xe5
         assert not any(WORD.unpack_from(sd.storage[2080+c//128], c%128*4)[0]
@@ -679,7 +787,7 @@ def cold(image, sym, card, mode, *, banks=None, snapshots=None, system=None, sel
     if self_update and mode in ('reject', 'repeat'):
         assert events == [6] and not writes and banks == original, (mode, events)
     elif mode in ('restore', 'other', 'retry'):
-        assert events == [1, 'reset'] and banks == [target, target]
+        assert events == [1, 'reset'] and banks == targets
         assert not sd.width and not mmc.width and not mmc.high
         assert sd.source == mmc.source == 128 and sd.reg[2]==mmc.reg[2]==2
         assert not WORD.unpack(cpu.mem_read(0x40180010,4))[0]&1
@@ -688,7 +796,7 @@ def cold(image, sym, card, mode, *, banks=None, snapshots=None, system=None, sel
             assert all(not any(v) for k, v in system.items() if 0xd000 <= k < 0x71000)
         expected = []
         for slot in (1, 0):
-            if original[slot] != target:
+            if original[slot] != targets[slot]:
                 first = PREFIX + slot*SLOT
                 expected.extend(range(first, first+16))
                 for sector in changed[slot]:
@@ -696,21 +804,28 @@ def cold(image, sym, card, mode, *, banks=None, snapshots=None, system=None, sel
                 expected.extend(range(first+1, first+16))
                 expected.append(first)
         assert writes == expected
-        assert colors[1:4] == [GREEN, 0, GREEN]
         i = colors.index(RED)
-        assert colors[i:i+4] == [RED, GREEN, RED, GREEN]
-        assert colors[-1] == GREEN and 2000 <= mmc.ticks-leds[-1][0] <= 2001
+        if len(card) == 0x6004:
+            assert self_update and colors[1] == GREEN and colors[i+1] == GREEN
+        else:
+            assert colors[1:4] == [GREEN, 0, GREEN]
+            assert colors[i:i+4] == [RED, GREEN, RED, GREEN]
+        if legacy_led or deferred_cleanup:
+            assert colors[-1] == GREEN and 2000 <= mmc.ticks-leds[-1][0] <= 2001
+        else:
+            assert colors[-2:] == [GREEN, 0]
+            assert 2000 <= leds[-1][0]-leds[-2][0] <= 2001
     elif mode == 'cleanup_error':
         assert events == [8, 'off'] and colors[-9:] == [RED, 0]*4+[0]
         assert 2000 <= leds[-8][0]-leds[-9][0] <= 2002
-        assert banks == [target, target] and sd.storage[directory][32:43] == b'HM901RFWIMG'
+        assert banks == targets and sd.storage[directory][32:43] == b'HM901RFWIMG'
     elif mode == 'descriptor_error':
         assert events == [3] and colors[-6:] == [RED, 0]*3
         assert banks[0] == original[0] and banks[1][:512] == bytes([255])*512
         assert len(writes) == first_commit-15
     elif mode == 'copy_error':
         assert events == [3] and colors[-6:] == [RED, 0]*3
-        assert banks[1] == target and banks[0][:512] == bytes([255])*512
+        assert banks[1] == targets[1] and banks[0][:512] == bytes([255])*512
         assert len(writes) == first_commit + 16
     elif mode in ('before', 'during', 'after'):
         assert events == ['cut']

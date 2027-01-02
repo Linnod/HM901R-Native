@@ -42,7 +42,7 @@ def stock_clock(mhz, bb_mhz=48, *, timing=False):
     return writes
 
 
-def acceptance(factory, loader, packet, sym, segment, usb_bytes, disk, *, staged=None, boot_only=False):
+def acceptance(factory, loader, packet, sym, segment, usb_bytes, disk, *, staged=None, boot_only=False, sdsc=None, delivery=None):
     base, data, size = segment
     from tests import catalog_ota
     from tests.fatfs import media
@@ -58,7 +58,15 @@ def acceptance(factory, loader, packet, sym, segment, usb_bytes, disk, *, staged
         def board(*a, **kw):
             cpu, sd, mmc, sp, pc = model(*a, **kw)
             cpu.mem_write(0x03092000,bytes(pmu))
+            if sdsc:
+                # Keep the actual installer volume through Native's FatFs mount.
+                sd.storage[2048][82:90] = b'FAT32   '
+                sd.img_entry = next((sector, i) for sector, block in sd.storage.items()
+                                    for i in range(0, 512, 32)
+                                    if block[i:i+12] == b'HM901RFWIMG ')
             def switch(u, *unused):
+                if sdsc:
+                    return
                 from tests.music_files import cases
                 from tests.fatfs import HEAP, TRACK
                 sd.mode='ok'
@@ -93,7 +101,7 @@ def acceptance(factory, loader, packet, sym, segment, usb_bytes, disk, *, staged
             mmc.card = sd
             return cpu, sd, mmc, sp, pc
         with patch.object(catalog_ota, 'machine_model', board):
-            return boot(factory, loader, disk, card, native_stop=entry & ~1, handoff=inspect)
+            return boot(factory, loader, disk, card, native_stop=entry & ~1, handoff=inspect, sdsc=sdsc)
     assert "resident_start" in loader
     entry = sym['native_entry']
     idle = sym['idle'] & ~1
@@ -139,8 +147,7 @@ def acceptance(factory, loader, packet, sym, segment, usb_bytes, disk, *, staged
         if end<0x03090000: cpu.mem_protect(end,0x03090000-end,uc.UC_PROT_NONE)
         cpu.mem_protect(0x03090000,0x2000,uc.UC_PROT_NONE)
         cpu.mem_protect(0x0309f000,0x1000,uc.UC_PROT_NONE)
-        assert cpu.mem_read(0x03092000,len(pmu))==pmu
-        cpu.mem_map(0x50020000,4096)
+        assert cpu.mem_read(0x03092000,len(pmu)-512)==pmu[:-512]
         for reg,value in [(0x40180080,0x8000),(0x40180094,0x606),
                           (0x401800a0,0x20),(0x500100c4,1)]:
             store(reg,value)
@@ -338,7 +345,8 @@ def acceptance(factory, loader, packet, sym, segment, usb_bytes, disk, *, staged
                 # Run UART fault forks as restarts with a cleared receipt.
                 # Exercise the actual SysTick setup without publishing a slot.
                 store(BOOT+24,0)
-                execute(sym['radio_start'],idle)
+                with patch.object(catalog_ota,'LEDS',catalog_ota.LEDS|0x88000):
+                    execute(sym['radio_start'],idle)
                 store(BOOT+24,handoff[6])
                 assert len(resets)==min(failures+1,9)
                 assert read(0xe000e014)==(rate*1000-1,) and next(samples,None) is None
@@ -389,12 +397,16 @@ def acceptance(factory, loader, packet, sym, segment, usb_bytes, disk, *, staged
         # Replace the installation fixture only after the loader retires
         # its card file. Native mounts the card on its first scheduler turn.
         def insert(u, pc, width, context):
+            # Reproduce the green latch inherited from a warm Preboot reset.
+            store(0x40160000,(read(0x40160000)[0]|catalog_ota.RED)&~catalog_ota.GREEN)
             timer.insert_music(u)
         pc=sym['app_poll'] & ~1
         card_hook=cpu.hook_add(uc.UC_HOOK_CODE,insert,begin=pc,end=pc)
         with patch.object(catalog_ota,'LEDS',catalog_ota.LEDS|0x88000):
             execute(sym['confirm_startup'],idle)
         cpu.hook_del(card_hook)
+        assert read(0x40160000)[0] & catalog_ota.LEDS == catalog_ota.LEDS
+        assert read(0x40160004)[0] & catalog_ota.LEDS == catalog_ota.LEDS
         cpu.mem_protect(0x03000000,0x1e000,uc.UC_PROT_READ|uc.UC_PROT_WRITE)
         assert read(0x400e0010)==(1,)
         assert unpack_from('<I',disk.io(lba),16)[0]==ota.GOOD
@@ -406,10 +418,26 @@ def acceptance(factory, loader, packet, sym, segment, usb_bytes, disk, *, staged
             assert not any(disk.area[pos:pos+len(update)]) and not timer.card.writes
         else:
             assert disk.writes[before:]==([] if rebooting else [lba,lba])
-            assert disk.io(wire.STAGE)==stage and bool(timer.card.writes)!=rebooting
+            assert disk.io(wire.STAGE)==stage and bool(timer.card.writes) == (not rebooting and delivery != b'')
         assert not disk.io(lba)[60]
         handoff=handoff[:6]+(0,)+handoff[7:]
         assert read(BOOT,10)==handoff
+        if sdsc:
+            # Run the same periodic presence check that detects card changes.
+            def invoke(name, arg=0):
+                cpu.reg_write(arm.UC_ARM_REG_LR, idle | 1)
+                cpu.reg_write(arm.UC_ARM_REG_R0, arg)
+                execute(sym[name], idle)
+            invoke('card_remount')
+            commands = timer.card.commands
+            start = len(commands)
+            assert cpu.mem_read(sym['card_error'], 1) == b'\0'
+            now = read(sym['status']+16)[0]
+            for delay in (1000, 2000, 3000):
+                invoke('library_poll', now + delay)
+            assert commands[start:] == [13, 13, 13], commands[start:]
+            sector, index = timer.card.img_entry
+            assert timer.card.storage[sector][index] == 0xe5
         if boot_only:
             return
         expected = reference.startup(reference.vectors()['startup'], *initial)
@@ -555,7 +583,7 @@ def acceptance(factory, loader, packet, sym, segment, usb_bytes, disk, *, staged
         old_entry=unpack_from('<I',disk.io(wire.B+1),16)[0]
         boot(factory,loader,interrupted,native_stop=old_entry & ~1,handoff=rollback)
         return dict(confirmed=True,slot='A',cold_restart=True,rollback='B')
-    page = trial()
+    page = trial(packet if delivery is None else delivery)
     if boot_only:
         return dict(confirmed=True, slot='A')
     disk.writes.clear()

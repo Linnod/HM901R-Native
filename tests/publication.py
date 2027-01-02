@@ -464,6 +464,44 @@ assert 'knowledge' not in sys.modules
                 release.run('HEAD', None)
             publish.assert_not_called()
 
+    def test_all_card_packages_follow_the_current_build(self):
+        from tools.build import packages
+        for revision in (1, 2):
+            folder = self.out/str(revision)
+            images = dict(native=self.packet, preboot=bytes([revision])*24580,
+                          installer=bytes([revision])*1048580)
+            assets = packages.write_archives(folder, self.packet, images['preboot'], images['installer'], self.crc)
+            self.assertEqual(set(assets), set(images))
+            for kind, data in images.items():
+                path = folder/'assets'/packages.NAMES[kind]
+                self.assertEqual(folder/assets[kind]['path'], path)
+                self.assertEqual(sha256(path.read_bytes()).hexdigest(), assets[kind]['zip_sha256'])
+                with ZipFile(path) as archive:
+                    self.assertEqual(archive.namelist(), [native.IMG])
+                    self.assertEqual(archive.read(native.IMG), data)
+
+    def test_card_archives(self):
+        from tools.build.packages import verify_zip
+        image = bytes(1048580)
+        verify_zip('installer', release.make_zip({native.IMG: image}), image)
+        for wrong in (image[:-1], image+b'!'):
+            with self.assertRaisesRegex(ValueError, 'length'):
+                verify_zip('installer', release.make_zip({native.IMG: wrong}), wrong)
+        for files in ({'folder/'+native.IMG: image}, {native.IMG: image, 'extra': b''},
+                      {native.IMG: b'!'+image[1:]}, {'installer.zip': release.make_zip({native.IMG: image})}):
+            with self.assertRaises(ValueError):
+                verify_zip('installer', release.make_zip(files), image)
+
+    def test_package_failure_retires_pointer(self):
+        from tools.build import packages
+        pointer = self.out/'out/packages/current.json'
+        pointer.parent.mkdir(parents=True, exist_ok=True)
+        pointer.write_bytes(b'old')
+        with patch.object(packages, 'ROOT', self.out), patch.object(native, 'run', side_effect=ValueError):
+            with self.assertRaises(ValueError):
+                packages.main()
+        self.assertFalse(pointer.exists())
+
     def test_release_names(self):
         self.assertEqual(release.release_name('a'*40, None, '2.0'), 'HM901R-Native-2.0-aaaaaaaaaaaa')
         self.assertEqual(release.release_name('a'*40, 'native-2.0-rc3', '2.0'), 'HM901R-Native-2.0-RC3')

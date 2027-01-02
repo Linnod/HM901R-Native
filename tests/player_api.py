@@ -24,7 +24,7 @@ def check(client, events, slot):
 
     for name, args in (
         ('SET_DAC_MODE', (3,)), ('SET_VOLUME', (65,)), ('SET_REPEAT', (3,)), ('SET_OUTPUT', (4,)),
-        ('SET_GAIN', (2,)), ('SET_SLEEP', (86401,)), ('GET_DIAGNOSTICS', (4,)),
+        ('SET_GAIN', (2,)), ('SET_SLEEP', (86401,)), ('GET_DIAGNOSTICS', (7,)),
         ('SET_LED_SETTINGS', (3,1,1,True,True,2)), ('SET_LED_SETTINGS', (1,3,1,True,True,2)),
         ('SET_LED_SETTINGS', (1,1,3,True,True,2)), ('SET_LED_SETTINGS', (1,1,1,True,True,4)),
         ('SET_BUTTONS', (1, 2, 3, 4, 5, 6, 7, 8, 15)),
@@ -38,7 +38,7 @@ def check(client, events, slot):
         invalid(name, *args)
     assert raw(bytes([0x1b, 1, 1, 1, 1, 1, 2])) == b'\x1b\x02'
     assert call('GET_TRACK_INFO', []) == {'tracks': []}
-    for op in (*range(0x30,0x35), *range(0x3b,0x3d)):
+    for op in (*range(0x30,0x35), 0x3c):
         assert raw(bytes([op]))==bytes([op,1])
     for op, size in zip(range(0x30, 0x35), (57, 9, 1, 9, 5), strict=True):
         assert raw(bytes([op]) + bytes(size-1)) == bytes([op, 1])

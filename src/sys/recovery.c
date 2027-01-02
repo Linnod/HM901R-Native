@@ -11,6 +11,7 @@ enum result { NORMAL, RESTORED, REJECTED, IO_ERROR, UNKNOWN_SLOT, FAULT, NEED_NA
 
 static void save_cid(volatile word *h) { (void)h; }
 #include "recovery_mmc.h"
+#include "boot_record.h"
 #include "recovery_fat.h"
 #include "boot_led.h"
 
@@ -21,6 +22,7 @@ static word io(word op, word pos, void *data, word bytes);
 
 __attribute__((noreturn)) static void finish(enum result result)
 {
+    if (result!=NORMAL && result!=RESTORED) record(B_RESULT,result,restoring);
     io(FINISH, result, 0, 0);
     for (;;) __asm__ volatile ("nop");
 }
@@ -73,6 +75,7 @@ static void write_checked(word slot, word block, enum service op)
 
 static void install(word dest, int from_card)
 {
+    checkpoint(B_MIRROR,dest,from_card);
     /* Even an unacknowledged first write may have reached flash. */
     restoring = 1;
     for (word i = 0; i < WORDS; ++i) buffer[i] = ~0u;
@@ -81,6 +84,7 @@ static void install(word dest, int from_card)
     for (word i = 1; i <= COUNT; ++i) {
         progress(i * 16);
         word block = i == COUNT ? 0 : i;
+        if (!(i%256)) record(B_PROGRESS,dest,i);
         if (block) {
             /* The survivor was read before we touched the other mirror.
                Check the other destination inline, with no second scan. */
@@ -97,6 +101,7 @@ static void install(word dest, int from_card)
             finish(IO_ERROR);
         write_checked(dest, block, block ? SLOT_WRITE : SLOT_COMMIT);
     }
+    checkpoint(B_MIRRORED,dest,COUNT);
 }
 
 #include "recovery_boot.h"
@@ -201,8 +206,12 @@ static __attribute__((section(".early"),noinline)) void recover(void)
     REG(0x50010040) = 0x30000000;
     original = acquire();
     start_timer();
+    batch.magic=BJ_MAGIC;
+    batch.loader=identity;
+    record(B_START,identity,TIMER_CONTROL);
 
     word size = io(OPEN, 0, (void *)"HM901RFW.IMG", 0);
+    record(B_IMAGE,size,fs.first);
     if (size) validating();
     if (size >= (1 + FULL_MAP) * 512 && size <= FULL_MAX * 512 && !(size % 512)) {
         full_card = size;
@@ -230,6 +239,7 @@ static __attribute__((section(".early"),noinline)) void recover(void)
     if (size || full_card) {
         update_clock();
         if (!speed_sd()) finish(IO_ERROR);
+        record(B_CLOCK,speed.pll,SD[DIV]);
     }
     if (!size) finish(NORMAL);
     int lite = 0, current = 0, native_installer = 0;
@@ -299,11 +309,16 @@ static __attribute__((section(".early"),noinline)) void recover(void)
         if (trailer != 0xceacf972u) finish(REJECTED);
     }
     if (start_card(MMC) != 1 || !speed_mmc()) finish(IO_ERROR);
+    record(B_MMC,MMC[WIDTH],MMC[DIV]);
+    /* Self-update may reset without ever entering select_application. */
+    if (read_sector(FULL_ROOT,page) && root_valid(page)) log_attach(page[3]);
+    checkpoint(B_VERIFIED,incoming_id,trailer);
     same[0] = target_present(0);
     same[1] = target_present(1);
+    record(B_SELECT,same[0],same[1]);
     if (same[0] && same[1] && native_installer && current) {
-        /* The new preboot has now executed from its published pair.
-           Keep the installer until provisioning has also succeeded. */
+        /* Stock installation or reset before cleanup. Keep the remaining
+           installer until provisioning has also succeeded. */
         installer_crc = trailer;
         finish(NORMAL);
     }
@@ -313,17 +328,22 @@ static __attribute__((section(".early"),noinline)) void recover(void)
     word source = same[0] || same[1] ? 0 : io(BOOT_SLOT, 0, 0, 0);
     if (source > 1) finish(UNKNOWN_SLOT);
     restoring = 1;
+    checkpoint(B_INSTALL,incoming_id,source);
     writing();
-    if (!native_installer && !trim_system()) finish(IO_ERROR);
+    if (!native_installer) {
+        checkpoint(B_TRIM,0xd000,0x70fff);
+        if (!trim_system()) finish(IO_ERROR);
+        checkpoint(B_TRIMMED,0xd000,0x70fff);
+    }
     if (same[0] || same[1]) {
         install(same[0] ? 1 : 0, 0);
     } else {
         install(source ^ 1, 1);
         install(source, 0);
     }
-    /* Stock will process a leftover installer again. Delete only after the
-       second mirror is committed. Never reset into Stock on cleanup error. */
-    if (!native_installer && !unlink_image(verify)) finish(CARD_LEFT);
+    /* Both mirrors are committed and verified. Retire the validated file
+       in this session so the next boot need not read it again. */
+    if (!unlink_image(verify)) finish(CARD_LEFT);
     finish(RESTORED);
 }
 

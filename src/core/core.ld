@@ -34,7 +34,7 @@ SECTIONS {
         *(.pmu)
         pmu_end = .;
     }
-    ASSERT(pmu_end <= 0x0309f000, "Journal exceeds PMU SRAM")
+    ASSERT(pmu_end <= 0x0309ee00, "Journal overlaps retained Preboot page")
     /DISCARD/ : {
         *(.ARM.exidx*) *(.comment)
         /* Zig builds its runtime separately, without the C debug path mappings. */

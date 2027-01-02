@@ -69,11 +69,11 @@ def exercise(old, new, stock, packet, active):
     if active:
         # Includes damaged and foreign cards, retries from the original
         # loader, and Stock recovery with cuts, I/O errors and clock fallback.
-        result['matrix'] = replacement_checks(*old, new[0], stock, disk)
+        result['matrix'] = replacement_checks(*old, new[0], stock, disk, deferred_cleanup=True)
     else:
         cuts = {}
         update = cold(*old, new[0], 'restore', banks=disk.banks, system=system,
-                      self_update=True, snapshots=cuts)
+                      self_update=True, snapshots=cuts, deferred_cleanup=True)
         result['replace'] = update
         first = update['first_commit']
         assert first*2 == update['writes'] and len(cuts) == 5
@@ -90,13 +90,13 @@ def exercise(old, new, stock, packet, active):
                 run('mixed_pair', new, 1)
                 source = new
             retries[position] = cold(*source, new[0], 'retry', banks=disk.banks,
-                                     system=saved, self_update=True)
+                                     system=saved, self_update=True, deferred_cleanup=source is old)
             assert disk.banks == complete and saved == system
         # Fail the copy after mirror 0 has already been invalidated. Only
         # the completed new mirror can service this retry.
         disk.banks = [bytearray(old[0][:-4]) for _ in range(2)]
         result['interrupted_copy'] = cold(*old, new[0], 'copy_error', banks=disk.banks,
-                                          system=system, self_update=True)
+                                          system=system, self_update=True, deferred_cleanup=True)
         run('survivor', new, 1)
         result['resume_copy'] = cold(*new, new[0], 'retry', banks=disk.banks,
                                      system=system, self_update=True)

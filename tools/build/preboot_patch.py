@@ -32,7 +32,7 @@ def build_recipe(version=PREBOOT, stock_path=None):
 
     low = elf.get_section_by_name('.resident').data()
     low_offset = 0x2F7B8 + sym['resident_src'] - 0x03060000
-    if not (0x2F8B8 <= low_offset and low_offset + len(low) <= build.VERSION_OFFSET):
+    if not (build.VERSION_OFFSET+15+len(build.VERSION_SUFFIX) <= low_offset and low_offset+len(low) <= recovery.START):
         raise ValueError(f'Resident section out of range: {low_offset:#x}+{len(low):#x}')
 
     stub = elf.get_section_by_name('.text').data()

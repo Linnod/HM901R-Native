@@ -62,9 +62,12 @@ static int retire_stage(void)
 
 static int retire_delivery(void)
 {
+    checkpoint(B_STAGE,header[14],header[6]);
     int clean = retire_stage();
+    record(clean ? B_STAGE_DONE : B_FAILURE,B_STAGE,header[14]);
     if (header[14] != SOURCE_CARD) return clean;
     word size = open_image();
+    record(B_IMAGE,size,fs.first);
     if (size == ~0u || !fs.spc) return 0;
     if (size != header[6]) return clean;
     full_card = size;
@@ -75,10 +78,11 @@ static int retire_delivery(void)
 
 /* The loader owns the card through confirmation and delivery cleanup.
    The callback signature is part of ABI 2. */
-static int native_ready(word retired)
+static int confirm_delivery(word retired)
 {
     (void)retired;
     volatile word *boot = active_boot;
+    record(B_CONFIRM,boot[1],boot[3]);
     word lba = FULL_SLOT(boot[1]);
     if (boot[1] > 1 || !read_sector(lba, page)) return 0;
     for (word i = 0; i < 128; i++) if (header[i] != page[i]) return 0;
@@ -86,14 +90,27 @@ static int native_ready(word retired)
     if (header[4] == OTA_TRIAL) {
         header[4] = OTA_GOOD;
         if (!persist(lba, header)) return 0;
+        checkpoint(B_GOOD,boot[1],header[3]);
         success_led();
         restore_led(original);
     }
-    if (!retire_delivery()) return 2;
+    /* Keep TIMER0 continuous across all card writes. The first sample
+       after re-enabling it can precede the counter reload. */
+    int clean = retire_delivery();
+    if (!clean) return 2;
     header[15] = 0;
     if (!persist(lba, header)) return 2;
     boot[6] = 0;
     return 1;
+}
+
+static int native_ready(word retired)
+{
+    int promoted=header[4]==OTA_TRIAL;
+    int result=confirm_delivery(retired);
+    checkpoint(result==1 ? B_RECEIPT : B_FAILURE,B_RECEIPT,result);
+    if (promoted) TIMER_CONTROL=0;
+    return result;
 }
 
 __attribute__((noreturn)) static void enter_native(volatile word *boot)

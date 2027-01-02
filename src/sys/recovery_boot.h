@@ -25,6 +25,13 @@ static void power_off_for_card(void)
 
 __attribute__((noreturn)) static void stop(word result)
 {
+    if (result==FAULT) {
+        log_enabled=0;
+        record(B_FAULT,REG(0xe000ed28),REG(0xe000ed2c));
+    } else {
+        if (result!=RESTORED && result!=READY_FOR_CARD) record(B_FAILURE,B_STOP,result);
+        checkpoint(B_STOP,result,card_error);
+    }
     if (result == RESTORED || result >= NEED_NATIVE) end_update_io();
     if (result == READY_FOR_CARD) hold_led(0, 250);
     if (result == CARD_LEFT) {
@@ -35,7 +42,9 @@ __attribute__((noreturn)) static void stop(word result)
     else error_led();
     outcome = result;
     if (result == RESTORED || result == READY_FOR_CARD || result == NEED_NATIVE || result == CARD_LEFT) {
-        if (result != RESTORED) power_off_for_card();
+        /* GPIO output latches can survive a warm reset. */
+        if (result == RESTORED) show(0);
+        else power_off_for_card();
         __asm__ volatile ("dsb" ::: "memory");
         AIRCR = 0x05FA0004;
     }

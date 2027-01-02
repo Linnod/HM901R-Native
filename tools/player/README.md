@@ -104,12 +104,14 @@ metadata stream. No artwork is transferred.
   disables shuffle and reads all pages. Restoring shuffle starts a new order. An initially empty queue retains
   the test entries. After a disconnect, verify STOP, volume and the logged startup settings.
 - `diagnostics` saves raw reports and decoded JSON under `out/player/`. Select current session (0),
-  previous session (1) or retained crashes (2). Inspect UART errors, drops and PCM empty restarts.
+  previous session (1), saved crashes (2), checkpoints (3), latest Preboot (4), latest Preboot error (5)
+  or Preboot history (6). Preboot returns up to 32 sectors. For older events use
+  `diagnostics 6 --sequence N` with the nonzero `next_sequence` from the last response.
 
 ## Battery history
 
-Native records the battery curve and gauge health on eMMC automatically.
-Windows and Android set UTC on connection. The CLI leaves it unchanged unless requested.
+Battery curves and gauge health on eMMC can survive Stock recovery and reinstallation. Export before clearing.
+`CLEAR_BATTERY_HISTORY` requires the current installation ID and idle storage. It clears both logs and resumes after restart. Wait for `ready` after `clearing`. Windows and Android set UTC on connection. The CLI leaves it unchanged unless requested.
 Use `call GET_TIME` to read Unix seconds, boot UTC and source (0 unknown, 1 gauge, 2 controller).
 To set UTC from PowerShell, use `call SET_TIME ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())`.
 Each record has its own Unix time (`utc`, null if unknown) and MAX17262 count (`ticks`, null if unavailable).

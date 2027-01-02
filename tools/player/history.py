@@ -19,7 +19,7 @@ from tools.player.windows import open_link
 
 def info(client):
     result=client.call('GET_BATTERY_HISTORY_INFO')
-    result['phase']=['initial','discovery','verify','first','ready','fault'][result['phase']]
+    result['phase']=['initial','discovery','verify','first','ready','fault','clearing'][result['phase']]
     return result
 
 

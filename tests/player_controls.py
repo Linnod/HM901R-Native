@@ -11,6 +11,8 @@ JOURNAL = (7456-16)*2048
 
 class Player(Board):
     def read(self, lba):
+        if 0xe7e000 <= lba < 0xe80000:
+            return self.store.get(lba,bytes(512))
         if JOURNAL <= lba < JOURNAL+32768:
             return self.store.get(lba,bytes(512))
         if lba >= CATALOG:

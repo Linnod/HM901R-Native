@@ -26,7 +26,7 @@ def native_bootstrap(stock, version, elf):
                          *([sym['early_fault']]*55))
     low = elf.get_section_by_name('.resident').data()
     offset = 0x2F7B8 + sym['resident_src'] - 0x03060000
-    assert 0x2F8B8 <= offset and offset + len(low) <= build.VERSION_OFFSET
+    assert build.VERSION_OFFSET+15+len(build.VERSION_SUFFIX) <= offset and offset+len(low) <= recovery.START
     image[offset:offset+len(low)] = low
     stub = elf.get_section_by_name('.text').data()
     struct.pack_into('<I', image, 0x210, 0x2487C+len(stub))

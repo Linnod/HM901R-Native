@@ -1,6 +1,6 @@
 # Installing and using HM901R Native
 
-[Native Preboot 1.0 uses package 1 and Native 2.0 uses package 2](tools/build/versions.py). Loader ABI 2 and Player API v1 are independent.
+[Native Preboot 1.1 and Native 2.0 each use package 2](tools/build/versions.py). Loader ABI 2 and Player API v1 are independent.
 Match the application number **and CRC** to the intended build. Verify the SHA-256 of each complete package.
 A version alone cannot identify a release. Keep the last working full IMG, ELF and test report separately.
 
@@ -12,33 +12,28 @@ Back up player and card data. Charge the player and keep power stable. Place **o
 
 ### First installation from Stock
 
-**Use a writable 4–32 GB microSDHC card formatted as FAT32 for both steps.**
-Preboot also supports microSDXC formatted as FAT32. It cannot read an installer from exFAT
-or from a standard-capacity microSD card (SDSC, 2 GB or less), even if Stock can read it.
-Formatting an SDSC card as FAT32 does not change its addressing mode.
+Use a writable FAT32 card. A 4–32 GB microSDHC card is recommended. The combined Installer also works with a 2 GB SDSC card formatted as FAT32. Check the format first. Small cards often use FAT16. Formatting erases the card.
 
-If you do not want to build locally, generate `Preboot-1.0/HM901RFW.IMG` from your verified Stock image
-in the browser with the [Preboot Web Patcher](https://linnod.github.io/HM901R-Native/).
+1. Extract the single `HM901RFW.IMG` from `Installer-<Preboot>-<Native>.zip` in the [latest pre-release](https://github.com/Linnod/HM901R-Native/releases/tag/latest). The extracted file must be exactly 1,048,580 bytes. Keep your original Stock image separately for recovery.
+2. With the player off, insert the card with that IMG in its root and power on. Leave the card in place. If Stock powers down before Preboot runs, turn it on again with the same card. The installer includes the full application even if Stock has removed the card file.
+3. Preboot flashes green during validation and alternates red and green while writing. Two green holds of about two seconds can appear continuous. Wait for Native to start and finish card cleanup. Rapid red flashes indicate an error.
+4. Use the [controller](tools/player/README.md#native-ota) to check the release CRC, slot A and GOOD. Confirm the file is gone and restart without an update. Rebuild the library and check volume before connecting headphones. Stored settings can select 64/64.
 
-1. **Install Preboot.** From verified Stock, copy `out/native-install/Preboot-1.0/HM901RFW.IMG`
-   to the card root, insert the card and turn on the player.
-   If Stock powers down before Preboot runs, start again with that card. Allow validation
-   and mirror writes to finish. First installation resets the [OTA control sectors](src/sys/provision.h).
-   Treat both application slots and staging space as replaceable.
-   Wait for two seconds of green followed by lights off. Release POWER and check that the
-   installer is gone. Preboot has no USB file transfer or Bluetooth service.
-2. **Install Native.** With power off, copy `out/native-install/Native-2.0/HM901RFW.IMG`
-   to the card root, reinsert the card and press POWER. Let the trial start and confirm.
-3. Check removal of the file, number 1, expected CRC, slot A and GOOD with the controller.
-   Restart without an update, check again and rebuild the music catalog. Check volume before
-   connecting headphones. Stored settings can select 64/64. A blank settings area starts at zero.
+### Two-step installation
 
-**If you started with an SDSC card** and missed the green signal or found the installer
-still on the card, Preboot may already be installed. Once the player is off, try step 2
-with the full Native image on a FAT32 microSDHC card. Preboot can finish initial setup
-if both copies are intact. If Stock still starts, repeat step 1 with the microSDHC card.
+If the Installer is unavailable, use a FAT32 microSDHC card and the [Preboot Web Patcher](https://linnod.github.io/HM901R-Native/) with your own verified Stock image, or use the [local installation build](BUILDING.md#building-on-windows).
+
+1. Install the full Stock-compatible Preboot image from the patcher or `out/native-install/Preboot-1.1/`. The compact Preboot ZIP cannot start from Stock. If Stock powers down first, turn it on again with the same card.
+2. After two seconds of green and power-off, check that the installer is gone. Copy the full Native IMG from the matching Native ZIP or `out/native-install/Native-2.0/`. Power on, let Native start and verify GOOD as above.
 
 ### Updating an installed Native
+
+Extract one IMG from the matching ZIP. Choose `Native-<Native>.zip` for the application. Use `Preboot-<Preboot>.zip` only for a loader with compact update support, such as the one installed by the combined Installer. The two-step loader `380A1F30` rejects the short IMG. Check the latest `loader` field with [diagnostics 4](#diagnostics). The installation ID and version name alone cannot identify the running loader.
+
+When replacing Preboot by card, leave the card in place through restart. The running Preboot
+removes the installer after verifying both copies and before resetting. If the IMG remains,
+the installed Preboot can validate and remove it on startup. A long red light followed by
+three red flashes signals failed cleanup. Check the card with the player powered off.
 
 Use the full application from `out/player/` on an installed Native system.
 The FAT32 path works independently of the installed receiver.
@@ -70,8 +65,8 @@ If the player powered off, use POWER. For application recovery, boot from a FAT3
 
 ## Stock recovery
 
-**Stock recovery destroys Native state.** Back up first. Use the same card precautions and only
-the verified `out/native-install/Stock/HM901RFW.IMG`. Preboot trims physical sectors `[D000,71000)`
+**Stock recovery removes Native and its application slots.** Back up first. Battery history lives outside the trimmed area and can persist across reinstallations. See [battery history](tools/player/README.md#battery-history).
+Use the same card precautions and your original Stock IMG verified against the [manifest](firmware/manifest.toml), or `out/native-install/Stock/HM901RFW.IMG`. Preboot trims physical sectors `[D000,71000)`
 before rewriting the mirrors. Wait for Stock to start. If cleanup fails
 or the IMG remains, remove it with power off before the next start. Verify a clean Stock restart.
 
@@ -105,7 +100,9 @@ Avoid service key combinations with POWER. Check the selected output before play
 
 Use `diagnostics 0` for current RAM, `diagnostics 1` for the preceding warm boot and `diagnostics 2` for up to 32 saved faults.
 Keep the raw files and JSON under `out/player/` private. They may contain registers and track identifiers.
-Routine events stay in RAM. Exception capture requires RAM to survive reset. The next boot saves the retained fault
+Preboot saves successful stages and failures to eMMC independently of Native. Over Bluetooth, use
+`diagnostics 4` for the latest boot, `diagnostics 5` for the latest error and `diagnostics 6` for history.
+Routine Native session events stay in RAM. Native exception capture requires RAM to survive reset. The next boot saves the retained fault
 in the [journal](src/core/journal.c) at the end of eMMC.
 Decode a capture offline with `.\journal.cmd --file PATH`. For source lines add `--build out/player/checks.json` and keep the matching IMG and ELF in the reported locations.
 

@@ -10,6 +10,7 @@ from tools.full_ota import A, B, STAGE, START, END
 
 class Disk:
     def __init__(self,image):
+        self.boot_log = {}
         self.area = bytearray((END-START)*512)
         self.writes = []
         self.fail = None
@@ -38,13 +39,16 @@ LEDS = RED | GREEN
 BOOT = 0x0301de00
 
 
-def boot(image, sym, disk, card=b'', *, fixture=None, fail_sd=None,
-         fail_read=None, handoff, vector='0B', native_stop, fifo=False, retained=None, retained_addr=0x0301dc00, fail_sd_write=None):
+def boot(image, sym, disk, card=b'', *, fixture=None, fail_sd=None, sdsc=None,
+         fail_read=None, handoff, vector='0B', native_stop, fifo=False, retained=None, retained_addr=0x0301dc00, fail_sd_write=None, pending_log=None):
     """Cold entry. Run FAT, CRC, selection, reconstruction and handoff in Thumb.
     Only the block transfer boundary is accelerated for repeated cold cuts.
     fifo=True also exercises CMD23, CMD18, CMD25 and write status in the controller.
     """
     u, sd, mmc, sp, pc = machine_model(image, disk.banks, card, vector, 'ok')
+    sd.sdsc = sdsc
+    if pending_log is not None:
+        u.mem_write(0x0309ee00, pending_log)
     if retained is not None:
         u.mem_write(retained_addr,retained)
     u.mem_map(0x50030000, 4096)
@@ -105,15 +109,29 @@ def boot(image, sym, disk, card=b'', *, fixture=None, fail_sd=None,
                 assert sd.retire
                 return  # execute the actual SD controller FIFO writes
             assert cmd==17
+            if sdsc:
+                return  # Exercise byte addressing on the SD controller.
             if lba == fail_sd or lba not in sd.storage:
                 ok = 0
             else:
                 reads["sd"] += 1
                 cpu.mem_write(ptr, bytes(sd.storage[lba]))
+        elif 0xe7e000 <= lba < 0xe80000:
+            assert cmd in (17,24)
+            if cmd==24:
+                assert int.from_bytes(cpu.mem_read(sym["journal_target"],4),"little")==lba
+                disk.boot_log[lba]=bytes(cpu.mem_read(ptr,512))
+            else:
+                cpu.mem_write(ptr,disk.boot_log.get(lba,bytes(512)))
         elif lba < START:
-            # Any attempt to modify a bootstrap on application update fails the test.
-            assert cmd in (17,18)
-            cpu.mem_write(ptr, blocks(lba, count))
+            if cmd in (17, 18):
+                if lba == fail_read:
+                    ok = 0
+                else:
+                    cpu.mem_write(ptr, blocks(lba, count))
+            else:
+                # Ordinary application disks deliberately have no bank writer.
+                disk.write_bank(lba, bytes(cpu.mem_read(ptr, 512*count)))
         elif cmd in (17, 18):
             if lba == fail_read:
                 ok = 0
@@ -139,11 +157,18 @@ def boot(image, sym, disk, card=b'', *, fixture=None, fail_sd=None,
         assert not mmc.width and not sd.width and not mmc.high
         assert not WORD.unpack(u.mem_read(0x40180010,4))[0]&1
     assert u.reg_read(arm.UC_ARM_REG_PC) == stop, hex(u.reg_read(arm.UC_ARM_REG_PC))
+    if sdsc in ('legacy', 'v2'):
+        assert WORD.unpack(u.mem_read(sym['capacity'], 4))[0] == 1 << 21
+        assert 16 in sd.commands and 17 in sd.commands
+        # The bootstrap uses multi-block reads. Native packets use single sectors.
+        if card == image and fixture is None:
+            assert 18 in sd.commands
     disk.metrics = dict(host_seconds=round(perf_counter()-start, 4), reads=dict(reads),
                         read_bytes=sum(reads.values())*512, writes=len(disk.writes)-before,
                         watchdog=watchdog, led_events=len(lights))
     disk.lights = lights
     disk.commands = Counter(mmc.commands)
+    disk.sd_commands = Counter(sd.commands)
     disk.sd_writes = list(sd.writes)
     assert watchdog and not mmc.pending and mmc.block_count is None
     if fifo:

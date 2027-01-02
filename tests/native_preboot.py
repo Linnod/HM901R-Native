@@ -104,6 +104,10 @@ def application_checks(image, sym, disk):
     first = wire.native_image([(TEXT, CODE, len(CODE))], TEXT+1)
     wide = wire.native_image([(LOW, CODE, HIGH-LOW-4), (HIGH-4, b'END!', 4)], LOW+1)
     full = wire.make(None, first, 0, 1)
+    for fault in ('bad_length', 'bad_csd'):
+        rejected = Disk(image)
+        card_change(image, sym, rejected, full, ready=False, sdsc=fault)
+        assert not rejected.writes and not rejected.sd_writes
     delta = wire.make(first, wide, 1, 2)
     # Stock may already have removed the installer from this FAT32 card.
     card_change(image, sym, disk, full, ready=True, fixture=card_image(full, 'empty'))
@@ -145,6 +149,72 @@ def application_checks(image, sym, disk):
     for sector in (fat,fat+1024):
         for cluster in (12,15): pack_into('<I',expected[sector],cluster*4,0)
     # A failed directory write must not free a live chain or undo GOOD.
+    # On SDSC, reuse the selected card, but reselect if its RCA stops answering.
+    for kind, starts in (('legacy', 1), ('lost_session', 2)):
+        retry = Disk(image)
+        media = {k:bytearray(v) for k,v in card.items()}
+        for fail in (root, None):
+            boot(image, sym, retry, full, fixture=media, fail_sd_write=fail, sdsc=kind,
+                 native_stop=TEXT+12, handoff=lambda cpu,timer: None)
+            assert retry.sd_commands[13] == 1 + retry.sd_commands[24] and retry.sd_commands[0] == starts
+            assert unpack_from('<I', retry.io(wire.A), 16)[0] == ota.GOOD
+            assert bool(retry.io(wire.A)[60]) == bool(fail)
+            if fail:
+                assert media[root] == card[root] and media[fat] == card[fat]
+        assert media == expected
+    # SDSC can still be programming after DTO. Fail the first readback
+    # and the first mirror write, then require a complete unlink in one boot.
+    retry = Disk(image)
+    media = {k:bytearray(v) for k,v in card.items()}
+    boot(image, sym, retry, full, fixture=media, fail_sd_write=fat+1024, sdsc='slow_cleanup',
+         native_stop=TEXT+12, handoff=lambda cpu,timer: None)
+    assert retry.sd_commands[24] == 6 and retry.sd_commands[13] == 19
+    assert media == expected and not retry.io(wire.A)[60]
+    # Start with a dirty FIFO, then reject CMD24 with its prefix still
+    # queued. The retry must verify the old sector and write it only once.
+    retry = Disk(image)
+    media = {k:bytearray(v) for k,v in card.items()}
+    boot(image, sym, retry, full, fixture=media, sdsc='reject_prefill',
+         native_stop=TEXT+12, handoff=lambda cpu,timer: None)
+    assert retry.sd_commands[24] == 6 and retry.sd_writes == [2049,2055,root,fat+1024,fat]
+    assert media == expected and not retry.io(wire.A)[60]
+    # A missing status after FSInfo or the directory write must not
+    # strand the file or its allocation. Leave invalidated hints alone.
+    for kind in ('delayed_status', 'stuck_program', 'protected'):
+        retry = Disk(image)
+        media = {k:bytearray(v) for k,v in card.items()}
+        media[2055][:] = expected[2055]
+        boot(image, sym, retry, full, fixture=media, sdsc=kind,
+             native_stop=TEXT+12, handoff=lambda cpu,timer: None)
+        assert unpack_from('<I', retry.io(wire.A), 16)[0] == ota.GOOD
+        if kind == 'delayed_status':
+            assert retry.sd_writes == [2049, root, fat+1024, fat]
+            assert media == expected and not retry.io(wire.A)[60]
+        else:
+            assert retry.sd_writes == [2049] and retry.io(wire.A)[60]
+            assert media[root] == card[root] and media[fat] == card[fat] and media[fat+1024] == card[fat+1024]
+            if kind == 'protected':
+                assert retry.sd_commands[13] == 2
+    # Hold DAT0 after the first FAT mirror DTO. TIMER0 samples advance
+    # by 1 ms, so sample 10000 is 9999 ms after the initial timestamp.
+    for kind in ('late_dat0', 'stuck_dat0'):
+        retry = Disk(image)
+        media = {k:bytearray(v) for k,v in card.items()}
+        media[2055][:] = expected[2055]
+        timer = boot(image, sym, retry, full, fixture=media, sdsc=kind,
+                     native_stop=TEXT+12, handoff=lambda cpu,timer: timer)
+        assert unpack_from('<I', retry.io(wire.A), 16)[0] == ota.GOOD
+        assert timer.ticks - timer.busy_start >= 10000
+        if kind == 'late_dat0':
+            assert retry.sd_writes == [2049, root, fat+1024, fat]
+            assert media == expected and not retry.io(wire.A)[60]
+        else:
+            from tools.diagnostics.boot_log import decode
+            events = [e for lba,data in retry.boot_log.items() if lba>=0xe7e010
+                      for e in decode(data)['pages'][0]['events']]
+            assert any(e.get('busy_ms')==10000 and e['lba']==fat+1024 for e in events)
+            assert retry.sd_writes == [2049, root, fat+1024] and retry.io(wire.A)[60]
+            assert retry.sd_commands[13] == 3 and media[fat] == card[fat]
     launch(0,full,fixture=card,fail_sd_write=root)
     assert disk.io(wire.A)[60] and card[root][32]!=0xe5
     assert unpack_from('<I',card[fat],48)[0]==15
@@ -223,7 +293,7 @@ def application_checks(image, sym, disk):
                 retired_card='two FATs and FSInfo', staged_delta='confirmed and erased after retry', both_invalid='recovered from card')
 
 
-def replacement_checks(image, sym, update, stock, disk):
+def replacement_checks(image, sym, update, stock, disk, *, deferred_cleanup=False, card_after=None):
     # Every access outside the mirrors is checked by cold(), including
     # preservation of the live root, application selectors and stage.
     system = {k:disk.io(k) for k in (wire.START, wire.A, wire.B, wire.STAGE, wire.END-1)}
@@ -237,10 +307,12 @@ def replacement_checks(image, sym, update, stock, disk):
             # With no app a rejection must go to the card rescue state.
             layout[wire.A] = layout[wire.B] = bytes(512)
         results[name] = cold(image, sym, card, mode, system=layout,
-                             self_update=True, **kwargs)
+                             self_update=True, deferred_cleanup=deferred_cleanup, **kwargs)
 
     snapshots = {}
-    case('replace', update, 'restore', snapshots=snapshots, banks=disk.banks)
+    case('replace', update, 'restore', snapshots=snapshots, banks=disk.banks, card_after=card_after)
+    if not deferred_cleanup:
+        case('installer_cleanup_error', update, 'cleanup_error')
     assert results['replace']['writes'] == 2*results['replace']['first_commit']
     assert len(snapshots) == 5
     for number in (17, results['replace']['first_commit']):
@@ -256,17 +328,19 @@ def replacement_checks(image, sym, update, stock, disk):
     case('other_family', bytes(foreign), 'reject')
     case('no_complete_source', update, 'reject', banks=[bytearray(len(image)-4) for _ in range(2)])
     print('Preboot: Stock recovery')
+    def recover_stock(*args, **kwargs):
+        return cold(image, sym, stock, *args, legacy_led=deferred_cleanup, **kwargs)
     cuts = {}
-    results['stock'] = cold(image, sym, stock, 'restore', system=system.copy(), snapshots=cuts)
+    results['stock'] = recover_stock('restore', system=system.copy(), snapshots=cuts)
     for position in (17, results['stock']['first_commit']):
         banks, saved = cuts[position]
-        results[f'stock_retry_{position}'] = cold(image,sym,stock,'retry',banks=banks,system=saved)
-    results['cleanup_error'] = cold(image, sym, stock, 'cleanup_error', system=system.copy())
+        results[f'stock_retry_{position}'] = recover_stock('retry',banks=banks,system=saved)
+    results['cleanup_error'] = recover_stock('cleanup_error', system=system.copy())
     for profile in ('standard', 'no_lock', 'bad_hs', 'four', 'narrow'):
         print('Preboot: Stock fallback', profile)
-        results[profile] = cold(image, sym, stock, 'restore', system=system.copy(), profile=profile)
+        results[profile] = recover_stock('restore', system=system.copy(), profile=profile)
     for interruption in ('before', 'during', 'after', 'write_error', 'descriptor_error'):
-        results['stock_'+interruption] = cold(image, sym, stock, interruption, system=system.copy())
+        results['stock_'+interruption] = recover_stock(interruption, system=system.copy())
     for mode in ('replace', 'stock'):
         # Two short probes and at most one complete survivor read.
         assert results[mode]['before_first_write'][0] <= SECTORS+64
@@ -336,6 +410,17 @@ def check_application(folder, image, sym, disk, base_packet, groups, timings):
             with timings.measure(name):
                 native.update(acceptance(image, sym, packet, symbols, segment, usb_bytes, disk,
                                          boot_only=name == 'boot'))
+                if not isinstance(image, InstalledPreboot):
+                    from tests import boot_journal
+                    native['boot_log'] = boot_journal.check(image, sym, symbols, segment)
+                    native['sdsc'] = {}
+                    for kind in ('legacy', 'v2'):
+                        print('Preboot: 1 GiB SDSC', kind)
+                        fresh = Disk(image)
+                        card_change(image, sym, fresh, image, ready=True, sdsc=kind)
+                        assert fresh.sd_writes
+                        native['sdsc'][kind] = acceptance(image, sym, packet, symbols, segment,
+                                                         usb_bytes, fresh, boot_only=True, sdsc=kind)
     assert groups == timings.seconds.keys() - {'installation'}
     if base_packet is not None:
         with timings.measure('exact_delta'):
@@ -459,7 +544,9 @@ def check(folder=None, *, base_packet=None):
     native['first_install'] = 'Stock, preboot, IMG retired, green 2 s, power off, fresh POWER, full Native'
     with timings.measure('recovery'):
         disk = scenarios
-        replaced = replacement_checks(image, sym, update, stock, disk)
+        media = {}
+        replaced = replacement_checks(image, sym, update, stock, disk, card_after=media)
+        replaced['stock_sdsc'] = cold(image, sym, stock, 'restore', sdsc='legacy')
         # On a fresh installation both complete mirrors must verify before
         # the selectors are cleared, even when the initial probes match.
         for index in (0, 1):
@@ -472,6 +559,9 @@ def check(folder=None, *, base_packet=None):
         before = bytes(disk.area)
         def inspect(cpu, timer):
             assert unpack_from('<3I',cpu.mem_read(BOOT,12)) == (wire.MAGIC,0,app['rescue_version'])
+        boot(update, newer, disk, update, fixture=media, native_stop=TEXT+12, handoff=inspect, sdsc='legacy')
+        assert not disk.sd_writes and not disk.sd_commands[18] and disk.sd_commands[17] < 64
+        # A reset before the first directory write leaves the same IMG on the card.
         boot(update, newer, disk, update, native_stop=TEXT+12, handoff=inspect)
         assert bytes(disk.area) == before and not disk.metrics['writes']
         assert disk.sd_writes and disk.sd_writes[0]==2048+32+1024+7*8
@@ -485,7 +575,7 @@ def check(folder=None, *, base_packet=None):
                   reference_sha256=reference.DIGEST,
                   preboot=preboot, stock_install_writes=len(writes), stock_install_faults=failures,
                   applications=app, application=native, recovery=replaced,
-                  reboot_with_same_installer='installer unlinked, application retained')
+                  reboot_with_same_installer='removed before reset, leftover cleanup also verified')
     result.update(timings.report())
     save_result(folder, result, [(preboot['img'], image), (preboot['elf'], loader_raw),
                                  (native['img'], packet), (native['elf'], raw)])

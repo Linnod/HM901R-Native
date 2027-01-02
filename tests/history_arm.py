@@ -34,10 +34,10 @@ class Board(Player):
         return data
 
 def check(symbols,segment):
-    def boot(store):
+    def boot(store,installation=4567):
         p=Board(symbols,segment)
         p.store=store
-        p.cpu.mem_write(BOOT+8,pack('<III',2,0xaabbccdd,4567))
+        p.cpu.mem_write(BOOT+8,pack('<III',2,0xaabbccdd,installation))
         p.cpu.mem_map(0x50020000,4096)
         p.regs={6:18000,0xff:17000,9:52600,10:65536-900,11:65536-800,5:2400,0x4d:65510,
                 0x3d:0,0:0,0x10:3500,0x23:3410,0x21:0x4039,0x17:1250}
@@ -141,6 +141,36 @@ def check(symbols,segment):
     assert not export['curve'][0]['records'][0]['first']
     assert 'session' not in export['info']
     assert export['curve'][0]['records'][0]['utc'] is None
+    # Stock recovery leaves the battery region intact across Native installs.
+    retained=store.copy()
+    for n,installation in enumerate((7890,9876,4567),1):
+        a=boot(retained,installation)
+        a.tick(90)
+        assert a.info()[:3]==(4,0,installation),a.info()
+        assert a.info()[4:6]==(3+n,1+n)
+        class Reinstalled:
+            call=a.request
+        data=history.read(Reinstalled(),installation,10)
+        for key,count in [('curve',3+n),('health',1+n)]:
+            assert [x['position'] for x in data[key]]==list(range(count,0,-1))
+        assert all(retained[k]==v for k,v in store.items())
+    # A conflicting, CRC-valid index or a mismatched data owner must not
+    # authorize writing, even when the data CRC in the index matches.
+    for mixed in (True,False):
+        disk=store.copy()
+        index=bytearray(disk[START+2])
+        if mixed:
+            pack_into('<I',index,4,7890)
+        else:
+            body=bytearray(disk[START+34])
+            pack_into('<I',body,4,7890)
+            body[508:]=index[16:20]=pack('<I',crc32(body[:508]))
+            disk[START+34]=bytes(body)
+        index[508:]=pack('<I',crc32(index[:508]))
+        disk[START+2]=bytes(index)
+        a=boot(disk.copy(),7890)
+        a.tick(90)
+        assert a.info()[:2]==(5,3 if mixed else 4) and a.store==disk
     q=boot(store)
     q.tick(90)
     assert q.info()[4:6]==(4,2),q.info()
@@ -206,11 +236,14 @@ def check(symbols,segment):
         pack_into('<4sIQI',index,0,b'BHI1',4567,pos,crc32(body[:508]))
         pack_into('<I',index,508,crc32(index[:508]))
         wrapped={HEALTH+(pos-1)%32:bytes(index),HEALTH+32+(pos-1)%8160:bytes(body)}
-        a=boot(wrapped)
+        a=boot(wrapped,7890)
         a.tick(85)
         assert a.info()[5]==pos+1
-        assert a.page(1,pos+1)==wrapped[HEALTH+32+pos%8160]
-        assert a.page(1,pos)==bytes(body)
+        for at in (pos+1,pos):
+            wire=a.page(1,at)
+            raw=wrapped[HEALTH+32+(at-1)%8160]
+            assert unpack_from('<I',raw,4)[0]==4567 and unpack_from('<I',wire,4)[0]==7890
+            assert wire[:4]==raw[:4] and wire[8:508]==raw[8:508]
     # A busy USB input cannot own the writer. Report the first lost record
     # after bounded buffers fill, then resume at the next safe opportunity.
     a=boot({})
@@ -260,10 +293,42 @@ def check(symbols,segment):
     a=boot(torn)
     a.tick(80)
     assert a.info()[:2]==(5,4)
+    # Clear a blocked recorder. A reset during the sweep must leave a durable
+    # marker, never expose a partial chain or touch either clock anchor.
+    torn[END-1]=other
+    torn[CLOCK]=first
+    before=torn.copy()
+    a.request('CLEAR_BATTERY_HISTORY',0,status=2)
+    a.request('CLEAR_BATTERY_HISTORY',4568,status=2)
+    a.cpu.mem_write(symbols['usb_input'],bytes([1]))
+    a.request('CLEAR_BATTERY_HISTORY',4567,status=3)
+    assert torn==before
+    a.cpu.mem_write(symbols['usb_input'],bytes(1))
+    assert a.request('CLEAR_BATTERY_HISTORY',4567)=={}
+    assert a.info()[:2]==(6,0) and torn[START][:4]==b'BCR1'
+    a.request('CLEAR_BATTERY_HISTORY',4567,status=3)
+    a.request('GET_BATTERY_HISTORY',1,3,status=3)
+    a.tick(50)
+    assert a.info()[6]>0
+    a=boot(torn)
+    a.tick(5)
+    assert a.info()[0]==6
+    a.cpu.mem_write(symbols['usb_input'],bytes([1]))
+    progress=a.info()[6]
+    a.tick(5)
+    assert a.info()[6]==progress
+    a.cpu.mem_write(symbols['usb_input'],bytes(1))
+    a.tick(END-START+50)
+    assert a.info()[:2]==(4,0) and a.info()[4:6]==(1,1)
+    assert torn[CLOCK]==first and torn[END-1]==bytes(512)
+    assert all(not any(raw) for lba,raw in torn.items()
+               if lba not in (CLOCK,START,START+32,HEALTH,HEALTH+32))
+    for ring in range(2):
+        assert unpack_from('<Q',a.page(ring,1),16)[0]==0
     torn={HEALTH:store[HEALTH][:100]+bytes(412),HEALTH+32:store[HEALTH+32]}
     a=boot(torn)
     a.tick(80)
     assert a.info()[0]==3
     a.tick(8175)
     assert a.info()[5]==2,a.info()
-    return dict(clock=True,curve=True,health=True,export=True,interrupted_writes=2,wrap=True,immediate_writes=True,deferred_writes=True,playback_retry=True)
+    return dict(clock=True,curve=True,health=True,export=True,clear_after_fault=True,clear_restart=True,reinstalls=3,interrupted_writes=2,wrap=True,immediate_writes=True,deferred_writes=True,playback_retry=True)

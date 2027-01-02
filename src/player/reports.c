@@ -8,6 +8,11 @@
 #include "history.h"
 
 #include "../sys/journal_format.h"
+#include "../sys/boot_journal.h"
+
+_Static_assert(STORAGE_ORIGIN+BOOT_LOG_BASE==BJ_BASE &&
+               BJ_BASE+BJ_SECTORS==STORAGE_ORIGIN+BATTERY_HISTORY_BASE,
+               "Preboot journal bounds");
 
 // MSC owns these banks only after transport_disconnect. Capture reports
 // here while local playback is active, including during window repairs.
@@ -148,11 +153,40 @@ static int session_report(BYTE *p,unsigned previous)
     return n+keys*16;
 }
 
-void diagnostic_command(unsigned source)
+/* Preboot owns all writes. Follow only CRC-checked local links, newest
+   first. A history cursor is a sequence number, never a physical LBA. */
+static int boot_report(BYTE *dst, unsigned source, unsigned cursor)
 {
-    if (source>3) { api_result(API_INVALID,0,0); return; }
+    BootPage *p=(BootPage *)(dst+4);
+    unsigned latest=0, error=0, boot=0, n=0;
+    for (unsigned i=0;i<BJ_HEADS;i++) {
+        if (native_read(BOOT_LOG_BASE+i,1,p)) return -1;
+        if (boot_valid(p) && p->owner==handoff[4] && p->seq%BJ_HEADS==i && p->seq>latest) {
+            latest=p->seq;
+            error=p->error;
+        }
+    }
+    unsigned seq=source==5 ? error : cursor ? cursor : latest;
+    while (seq && seq<=latest && latest-seq<BJ_DATA && n<32) {
+        if (native_read(boot_data(seq)-STORAGE_ORIGIN,1,p)) return -1;
+        if (!boot_valid(p) || p->owner!=handoff[4] || p->seq!=seq) return -1;
+        if (source==5 && !n && !(p->flags&BJ_ERROR)) return -1;
+        if (!boot) boot=p->boot;
+        if (source!=6 && boot!=p->boot) break;
+        n++;
+        if (source!=6 && seq==boot) break;
+        seq=p->prev;
+        p++;
+    }
+    return n*512;
+}
+
+void diagnostic_command(unsigned source,unsigned cursor)
+{
+    if (source>6) { api_result(API_INVALID,0,0); return; }
     BYTE *data=diagnostics();
-    int n=source==3 ? sample_report(data) :
+    int n=source>=4 ? boot_report(data,source,cursor) :
+          source==3 ? sample_report(data) :
           source==2 ? crash_report(data) : session_report(data+4,source);
     if (n<0) { api_result(API_ERROR,0,0); return; }
     memcpy(data,&n,4);

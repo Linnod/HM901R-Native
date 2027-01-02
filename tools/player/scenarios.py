@@ -17,6 +17,9 @@ def report(source, raw, *, build=None):
     from tools.diagnostics import journal
     if not raw:
         return {}
+    if source in (4, 5, 6):
+        from tools.diagnostics.boot_log import decode
+        return decode(raw)
     if source in (2, 3):
         expected = "fault" if source == 2 else "checkpoint"
         check(len(raw) % 512 == 0 and len(raw) <= 32*512, "Invalid journal list size")
@@ -47,14 +50,20 @@ def report(source, raw, *, build=None):
     return result
 
 
-def diagnostics(c, directory, source=0):
-    data = c.call("GET_DIAGNOSTICS", source)["data"]
+def diagnostics(c, directory, source=0, sequence=0):
+    check(0 <= sequence <= 0xffffffff and (not sequence or source==6), "Invalid history cursor")
+    args = (source, sequence) if source==6 else (source,)
+    data = c.call("GET_DIAGNOSTICS", *args)["data"]
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / datetime.now().strftime(f"%Y%m%d-%H%M%S-%f-diag{source}.bin")
     path.write_bytes(data)
     decoded = report(source, data)
     path.with_suffix(".json").write_text(json.dumps(decoded, indent=2), encoding="utf-8")
     events = [e for p in decoded.get("pages", []) for e in p["events"]] + decoded.get("keys", [])
+    if source in (4, 5, 6):
+        return dict(binary=str(path), json=str(path.with_suffix(".json")), size=len(data),
+                    pages=len(decoded.get("pages", [])), events=len(events),
+                    next_sequence=decoded.get("next_sequence", 0))
     pcm = [e for e in events if e["event"] in ("dma_starve", "dma_error", "play_error")
            or e.get("counter") in ("empty_restarts", "min_queue_bytes")]
     return dict(binary=str(path), size=len(data), pages=len(decoded.get("pages", [])),
@@ -386,7 +395,7 @@ def run(c, args, directory, show):
     if action == "bench":
         return bench(c, args.count, args.chunk)
     if action == "diagnostics":
-        return diagnostics(c, directory, args.source)
+        return diagnostics(c, directory, args.source, args.sequence)
     if action == "rebuild":
         return rebuild(c, args.seconds)
     if action == "library":

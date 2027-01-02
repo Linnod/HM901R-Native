@@ -215,6 +215,7 @@ class Card:
         self.reg = {8:2,24:0}
         self.origin, self.count = origin, count
         self.pages = {}
+        self.sdsc = False
         self.writes = []
         self.groups = []
         self.ops = []
@@ -293,6 +294,11 @@ class Card:
         if cmd==0:
             self.hs=False
             self.wide=False
+            self.block_len=0
+            return
+        if self.sdsc and cmd==16:
+            assert arg==512
+            self.block_len=arg
             return
         if cmd==55:
             assert not mmc and arg in (0,0x12340000)
@@ -337,11 +343,19 @@ class Card:
             if cmd in (7,9): assert arg==(65536 if mmc else 0x12340000)
             if cmd==41: assert app
             self.reg[48]={1:0xc0ff8000,3:0x12340000,8:0x1aa,41:0xc0ff8000}.get(cmd,0x900)
+            if self.sdsc and cmd==41:
+                self.reg[48]=0x80ff8000
+            if self.sdsc and cmd==9:
+                # Same 2 GB geometry as the physical SDSC, CSD v1.
+                csd=(10<<80)|((self.count//1024-1)<<62)|(7<<47)
+                for i in range(4): self.reg[48+i*4]=(csd>>(32*i))&0xffffffff
+                return
             if cmd==2 and mmc:
                 self.reg[52]=0x10ab
                 self.reg[48]=0xcd230000
             if cmd==9 and not mmc:
                 self.reg[60]=1<<30
+                self.reg[56]=(self.count//1024-1)>>16
                 self.reg[52]=((self.count//1024-1)&65535)<<16
             return
         assert self.wide==self.reg[24]
@@ -374,6 +388,9 @@ class Card:
             self.reg[68]=12
             return
         assert cmd in (17,18,24,25) and not self.remaining
+        if self.sdsc:
+            assert self.block_len==512 and arg%512==0, (cmd,arg)
+            arg//=512
         n=self.reg[32]//512
         assert 1<=n<=(128 if cmd==25 and not mmc else 32) and self.reg[28]==512 and (cmd in (18,25))==(n>1)
         assert bool(v&1024)==self.writing
@@ -474,7 +491,7 @@ def check(sym, segment, slot):
         cpu.reg_write(arm.UC_ARM_REG_LR,0x0308f001)
         for i,v in enumerate((op,*args)):
             cpu.reg_write(arm.UC_ARM_REG_R0+i,v)
-        cpu.emu_start(sym['sd_start' if op==-1 else 'usb_sector' if args else 'msc_run'],0x0308f000,count=3000000)
+        cpu.emu_start(sym['sd_start' if op==-1 else 'sd_changed' if op==-2 else 'usb_sector' if args else 'msc_run'],0x0308f000,count=3000000)
         assert cpu.reg_read(arm.UC_ARM_REG_PC)==0x0308f000
         return cpu.reg_read(arm.UC_ARM_REG_R0)
 
@@ -493,7 +510,7 @@ def check(sym, segment, slot):
         traces.clear()
         if not cpu.mem_read(0x40160050,4)[1]:
             assert call(-1)
-            assert sd.reg[40]==0x12340000
+            assert sd.reg[40]==(512 if sd.sdsc else 0x12340000)
             cpu.mem_write(0x50010024,pack('<I',0x8029))
         bus.reg[0x4c]=(words<<16)|widths
         bus.reg[0x50] = (packet==512)<<25
@@ -556,6 +573,21 @@ def check(sym, segment, slot):
     def rw(op,lba,n=1):
         return pack('>BBIBHB',op,0,lba,0,n,0)
 
+    sd.sdsc, sd.count = True, 3854336
+    packet=512
+    connect(packet)
+    for _ in range(3):
+        assert not call(-2)
+    sd.ops.clear()
+    for lba,n in ((355375,1),(sd.count-128,128)):
+        payload=pack('<I',lba)*128*n
+        command(0,rw(42,lba,n),len(payload),payload)
+        assert command(0,rw(40,lba,n),len(payload))==payload
+        assert sd.pages[lba]==payload[:512]
+    assert {17,18,24,25} <= {cmd for cmd,*_ in sd.ops}
+    assert call(2)==1
+    sd.sdsc, sd.count = False, SD
+    assert call(-1) and not call(-2)
     for lun,limit in enumerate((SD,COUNT)):
         for bad in (limit,0xffffffff):
             for wr in (0,1):

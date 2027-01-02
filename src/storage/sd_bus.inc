@@ -45,7 +45,7 @@ static int select_sd(void)
     release_sd_pins();
     sd_bus=(SdBus){.mode=SD_1BIT_6};
     if (removed() || start_card(SD)!=1) return 0;
-    sd_bus.rca=SD[ARG]; // CMD7 leaves the RCA in ARG.
+    sd_bus.rca=sd_rca;
     return 1;
 }
 

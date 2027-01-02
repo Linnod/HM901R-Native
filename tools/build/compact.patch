@@ -1,0 +1,305 @@
+--- a/src/sys/native_preboot.ld
++++ b/src/sys/native_preboot.ld
+@@ -1,23 +1,24 @@
+ /* Keep the factory preload destinations. Only the reset stub runs high. */
+ ENTRY(Reset_Handler)
+ SECTIONS {
+-    .text 0x0308487C : {
++    .text 0x03064800 : {
+         KEEP(*(.identity))
++        KEEP(*(.bundle))
+         KEEP(*(.text.Reset_Handler))
+         KEEP(*(.text.early_fault))
+         . = ALIGN(4);
+     }
+-    ASSERT(. <= 0x03086D20, "reset stub overlaps next Stock module")
+-    /* Inside the first Stock preload, beyond its fixed version field. */
+-    .resident 0x03009000 : AT(0x03065000) {
++    ASSERT(. <= 0x03064A00, "reset stub overlaps next Stock module")
++    /* The first vector occupies 256 bytes. */
++    .resident 0x03009000 : AT(0x03060100) {
+         resident_start = .;
+         *(.early) *(.text*) *(.rodata*)
+         . = ALIGN(4);
+         resident_end = .;
+     }
+     resident_src = LOADADDR(.resident);
+-    ASSERT(resident_src + SIZEOF(.resident) <= 0x0308487C, "resident overlaps reset stub")
+-    .work (NOLOAD) : { *(.work) }
++    ASSERT(resident_src + SIZEOF(.resident) <= 0x03064800, "resident overlaps reset stub")
++    .work (NOLOAD) : AT(0x0300e000) { *(.work) }
+     ASSERT(. <= 0x03010000, "preboot overlaps transfer buffers")
+     .scratch 0x03010000 (NOLOAD) : { *(.scratch*) }
+     ASSERT(SIZEOF(.scratch) == 16384, "unexpected staging buffers")
+--- a/src/sys/recovery_boot.h
++++ b/src/sys/recovery_boot.h
+@@ -1,8 +1,10 @@
+ /* Entry, handoff and I/O glue for the full A/B preloader. */
+ #define AIRCR REG(0xE000ED0C)
+-#define ID_OFFSET 0x54034u
++#define ID_OFFSET 0x5800u
+
+ __attribute__((section(".identity"), used)) static const volatile word identity = 0;
++__attribute__((section(".bundle"), used)) static const volatile word embedded_size = 0;
++static word resident_blocks(void) { return embedded_size ? BUNDLE : COMPACT; }
+ static volatile entry boot_vectors[64] __attribute__((aligned(256)));
+ static volatile word outcome;
+
+@@ -73,12 +75,14 @@
+
+ /* Find a complete copy of this build to preserve. No cold-slot hint is assumed.
+    Normalize the in-band CRC field to zero exactly as the builder does. */
+-static int complete_slot(word slot)
++static int scan_slot(word slot, int capture)
+ {
+-    word state = 0;
+-    for (word i = 0; i < COUNT; ++i) {
++    word state = 0, raw = 0;
++    for (word i = 0; i < resident_blocks(); ++i) {
+         if (!slot_io(sector(slot, i), buffer, SLOT_READ)) return -1;
+-        if (saving_source) retained[i] = target_block(i);
++        /* install() checks the unmodified bytes, including the identity. */
++        if (capture) block_crc[i] = raw = crc(raw);
++        if (saving_source && i < target_count) retained[i] = target_block(i);
+         if (i == ID_OFFSET / BLOCK) {
+             if (buffer[ID_OFFSET % BLOCK / 4] != identity) return 0;
+             buffer[ID_OFFSET % BLOCK / 4] = 0;
+@@ -88,6 +92,8 @@
+     }
+     return state == identity;
+ }
++
++static int complete_slot(word slot) { return scan_slot(slot, 0); }
+
+ static word source_slot(void)
+ {
+--- a/src/sys/recovery.c
++++ b/src/sys/recovery.c
+@@ -31,6 +31,8 @@
+ static word block_crc[COUNT];
+ static word slices[3][256] __attribute__((section(".work")));
+ static byte retained[COUNT] __attribute__((section(".work")));
++enum { COMPACT = 3, BUNDLE = 128 };
++static word target_count;
+ static word saving_source, saved_slot;
+ static word buffer[WORDS] __attribute__((section(".scratch")));
+ static word verify[WORDS] __attribute__((section(".scratch")));
+@@ -73,6 +75,7 @@
+         finish(IO_ERROR);
+ }
+
++static word resident_blocks(void);
+ static void install(word dest, int from_card)
+ {
+     checkpoint(B_MIRROR,dest,from_card);
+@@ -81,14 +84,14 @@
+     for (word i = 0; i < WORDS; ++i) buffer[i] = ~0u;
+     write_checked(dest, 0, SLOT_WRITE);
+     /* Commit block zero last. Check the source again even on the slot copy. */
+-    for (word i = 1; i <= COUNT; ++i) {
++    for (word i = 1; i <= target_count; ++i) {
+         progress(i * 16);
+-        word block = i == COUNT ? 0 : i;
++        word block = i == target_count ? 0 : i;
+         if (!(i%256)) record(B_PROGRESS,dest,i);
+         if (block) {
+             /* The survivor was read before we touched the other mirror.
+                Check the other destination inline, with no second scan. */
+-            if (saved_slot == dest + 1) {
++            if (saved_slot == dest + 1 && block < resident_blocks()) {
+                 if (retained[block]) continue;
+             } else {
+                 if (!slot_io(sector(dest, block), buffer, SLOT_READ)) finish(IO_ERROR);
+@@ -101,7 +104,7 @@
+             finish(IO_ERROR);
+         write_checked(dest, block, block ? SLOT_WRITE : SLOT_COMMIT);
+     }
+-    checkpoint(B_MIRRORED,dest,COUNT);
++    checkpoint(B_MIRRORED,dest,target_count);
+ }
+
+ #include "recovery_boot.h"
+@@ -122,7 +125,7 @@
+
+ static int target_complete(word slot)
+ {
+-    for (word i = 0; i < COUNT; ++i) {
++    for (word i = 0; i < target_count; ++i) {
+         progress(i * 16);
+         if (!slot_io(sector(slot, i), buffer, SLOT_READ)) finish(IO_ERROR);
+         if (!target_block(i)) return 0;
+@@ -136,8 +139,8 @@
+
+ static int compatible(word duplicate, struct preload *vectors)
+ {
+-    if (duplicate % 512 || duplicate > COUNT*BLOCK-512 ||
+-        ((duplicate + 0x103fff) >> 20) != 9 ||
++    if (duplicate % 512 || duplicate > target_count*BLOCK-512 ||
++        (target_count == COUNT ? ((duplicate + 0x103fff) >> 20) != 9 : duplicate != 0x5e00) ||
+         buffer[0x1f8/4] != 0x4649485f || buffer[0x1fc/4] != 0x4e414d49 ||
+         buffer[0x6c/4] != 512 || buffer[0x70/4] < 8+99*32 ||
+         buffer[0x70/4] > duplicate-512 ||
+@@ -219,7 +222,9 @@
+     }
+     word trailer = 0;
+     /* Defer fallback until the application CRC table is ready. */
+-    if (size && size != BLOCK * COUNT + 4) {
++    target_count = size == BLOCK * COMPACT + 4 ? COMPACT :
++                   size == BLOCK * BUNDLE + 4 ? BUNDLE : COUNT;
++    if (size && size != BLOCK * target_count + 4) {
+         card_error = 1;
+         size = 0;
+     }
+@@ -248,7 +253,7 @@
+     word first[128], duplicate = 0;
+     word state = 0;
+     int same[2];
+-    for (word i = 0; i < COUNT; ++i) {
++    for (word i = 0; i < target_count; ++i) {
+         if (io(CARD_READ, i * BLOCK, buffer, BLOCK) != 1) finish(IO_ERROR);
+         progress(i * 16);
+         if (!i) {
+@@ -285,14 +290,18 @@
+                 le32(label+7) == 0x2041544f))
+                 lite = 1;
+         }
+-        if (i == OTA_META/16) {
+-            const word *meta = buffer + (OTA_META%16)*128;
++        if (target_count != COUNT && !i) {
++            lite = 1;
++            const word *meta = buffer + 0xe80/4;
+             native_installer = meta[0] == OTA_MAGIC && meta[1] == 0x3242504e &&
+                 meta[2] == OTA_BOARD && meta[3] == FULL_FAMILY && meta[4] == FULL_END;
+         }
+         if (i == ID_OFFSET/BLOCK) {
+             incoming_id = buffer[ID_OFFSET%BLOCK/4];
+             current = incoming_id == identity;
++            /* Stock alone installs a bundle. Never treat it as a self-update. */
++            if (target_count == BUNDLE && (!current || !embedded_size)) finish(REJECTED);
++            if (target_count == COMPACT && buffer[ID_OFFSET%BLOCK/4+1]) finish(REJECTED);
+             buffer[ID_OFFSET%BLOCK/4] = 0;
+             normalized = crc(state);
+             buffer[ID_OFFSET%BLOCK/4] = incoming_id;
+@@ -300,7 +309,7 @@
+         block_crc[i] = state = crc(state);
+     }
+     /* Read the trailer in sequence instead of walking the FAT chain twice. */
+-    if (io(CARD_READ, BLOCK * COUNT, &trailer, 4) != 1) finish(IO_ERROR);
++    if (io(CARD_READ, BLOCK * target_count, &trailer, 4) != 1) finish(IO_ERROR);
+     if (state != trailer) finish(REJECTED);
+     if (lite) {
+         if (!native_installer || !incoming_id || normalized != incoming_id) finish(REJECTED);
+@@ -316,7 +325,15 @@
+     same[0] = target_present(0);
+     same[1] = target_present(1);
+     record(B_SELECT,same[0],same[1]);
+-    if (same[0] && same[1] && native_installer && current) {
++    if (target_count == BUNDLE) {
++        /* At least one complete bank must match the validated card. */
++        if (!(same[0] && target_complete(0)) && !(same[1] && target_complete(1)))
++            finish(REJECTED);
++        bundle_card = 1;
++        finish(NORMAL);
++    }
++    if (same[0] && same[1] && native_installer && current &&
++        target_complete(0) && target_complete(1)) {
+         /* Stock installation or reset before cleanup. Keep the remaining
+            installer until provisioning has also succeeded. */
+         installer_crc = trailer;
+--- a/src/sys/full_boot.h
++++ b/src/sys/full_boot.h
+@@ -5,7 +5,7 @@
+ enum { CACHE_MAGIC = 0x32524343u };
+
+ static word installation;
+-static word full_card;
++static word full_card, bundle_card, embedded;
+ static word header[128];
+ static word cached[128];
+
+@@ -32,6 +32,10 @@
+ static int packet(word index, word *p)
+ {
+     if (index >= FULL_MAX) return 0;
++    if (embedded) {
++        if (index >= full_card / 512) return 0;
++        return read_sector(BANK_START + COMPACT * 16 + index, p);
++    }
+     return full_card ? read_image(index * 512, p, 512) : read_sector(FULL_STAGE + index, p);
+ }
+
+@@ -242,6 +246,25 @@
+     return slot;
+ }
+
++static int scan_slot(word slot, int capture);
++
++/* Never use a read error as evidence of corruption. If the card is
++   absent, derive the block checks from the validated survivor itself. */
++static void repair_bundle(void)
++{
++    int a = complete_slot(0), b = complete_slot(1);
++    if (a < 0 || b < 0) stop(IO_ERROR);
++    if (!a && !b) stop(NEED_NATIVE);
++    if (a && b) return;
++    word source = a ? 0 : 1;
++    target_count = BUNDLE;
++    if (scan_slot(source, 1) != 1) stop(NEED_NATIVE);
++    writing();
++    install(source ^ 1, 0);
++    restoring = 0;
++    if (complete_slot(0) != 1 || complete_slot(1) != 1) stop(NEED_NATIVE);
++}
++
+ static void select_application(void)
+ {
+     if (!mmc_ready && start_card(MMC) != 1) stop(IO_ERROR);
+@@ -249,6 +272,21 @@
+     word slot = 2;
+     word rescue = 0, order = 0;
+     record(B_MMC,MMC[WIDTH],MMC[DIV]);
++    /* Stock may already have removed the card file. Seed only a blank
++       installation, never an update or a fallback over an existing GOOD. */
++    if (!card_error && !full_card && embedded_size &&
++        (bundle_card || !fs.first)) {
++        if (embedded_size > (BUNDLE-COMPACT)*BLOCK || embedded_size % 512)
++            stop(NEED_NATIVE);
++        for (word i = 0; i < 2; i++) {
++            if (!read_sector(FULL_SLOT(i), page)) stop(IO_ERROR);
++            if (page[4] == OTA_GOOD && valid_header(page)) goto installed;
++        }
++        repair_bundle();
++        embedded = 1;
++        full_card = embedded_size;
++    }
++installed:
+     if (provision()) {
+         log_attach(installation);
+         checkpoint(B_ROOT,installation,provisioned);
+--- a/src/sys/native_boot.h
++++ b/src/sys/native_boot.h
+@@ -65,10 +65,23 @@
+     checkpoint(B_STAGE,header[14],header[6]);
+     int clean = retire_stage();
+     record(clean ? B_STAGE_DONE : B_FAILURE,B_STAGE,header[14]);
+-    if (header[14] != SOURCE_CARD) return clean;
++    if ((embedded && !bundle_card) || header[14] != SOURCE_CARD) return clean;
+     word size = open_image();
+     record(B_IMAGE,size,fs.first);
+     if (size == ~0u || !fs.spc) return 0;
++    if (bundle_card && size == BUNDLE * BLOCK + 4) {
++        /* Reopen after GOOD and compare the entire delivery to the verified
++           bank before unlinking. A replacement card must survive. */
++        word sum = 0, trailer;
++        for (word i = 0; i < BUNDLE; ++i) {
++            if (!read_image(i * BLOCK, buffer, BLOCK) || !matches(0, i)) return 0;
++            sum = crc(sum);
++            progress(i * 16);
++        }
++        return read_image(BUNDLE * BLOCK, &trailer, 4) && sum == trailer &&
++               unlink_image(verify) && clean;
++    }
++    embedded = 0;
+     if (size != header[6]) return clean;
+     full_card = size;
+     if (!packet(0, page)) return 0;

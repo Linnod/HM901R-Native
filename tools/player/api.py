@@ -36,8 +36,9 @@ SETTINGS = {
     "LED_SETTINGS": ("BBB??B", "gain_mode output_mode usb_mode charge_led library_led duration_s"),
     "STARTUP_SETTINGS": ("BBBBBB?", "volume_mode volume volume_limit gain output restore_mode auto_resume"),
 }
-COMMANDS.update(GET_BATTERY_HISTORY_INFO=0x37, GET_BATTERY_HISTORY=0x38, GET_TIME=0x39, SET_TIME=0x3A)
+COMMANDS.update(GET_BATTERY_HISTORY_INFO=0x37, GET_BATTERY_HISTORY=0x38, GET_TIME=0x39, SET_TIME=0x3A, CLEAR_BATTERY_HISTORY=0x3B)
 REQUEST = {
+    "CLEAR_BATTERY_HISTORY": ("I", "installation_id"),
     "SET_TIME": ("I", "utc"),
     "GET_BATTERY_HISTORY": ("BQ", "ring position"),
     "PLAY_INDEX": ("I", "index"),
@@ -113,6 +114,8 @@ def fixed(layout, args):
 
 def request(name, *args):
     code = bytes([COMMANDS[name]])
+    if name == "GET_DIAGNOSTICS" and args and args[0] == 6:
+        return code + fixed(("BI", "source sequence"), (6, 0) if len(args)==1 else args)
     if name == "GET_TRACK_INFO":
         ids, = args
         check(len(ids) <= (MAX - 5) // 4, "Too many IDs")

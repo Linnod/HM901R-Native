@@ -42,7 +42,6 @@ static word phase, light, last_change;
 static void restore_led(struct pins saved)
 {
     phase = 0;
-    TIMER_CONTROL = 0;
     MUX_C=((word)C7<<16) | saved.c;
     MUX_D=(D1<<16) | saved.d;
     LED_DDR=(LED_DDR & ~LEDS) | saved.direction;

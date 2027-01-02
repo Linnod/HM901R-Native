@@ -1,4 +1,4 @@
-/* RKNanoD polling backend. Start SDHC/SDXC and sector-addressed eMMC at one bit.
+/* RKNanoD polling backend. Start SDSC/SDHC/SDXC and sector-addressed eMMC at one bit.
    Bootstrap and card recovery run without interrupts or DMA. */
 typedef unsigned char byte;
 typedef volatile word *host;
@@ -12,8 +12,8 @@ enum { CTRL, POWER, DIV, SOURCE, ENABLE, TIMEOUT, WIDTH, LENGTH, BYTES,
 enum { RESPONSE = 0x140, LONG = 0x1C0, OCR = 0x40, DATA = 512, WRITE = 1024,
        ERRORS = 0xBFC2, LIMIT = 1000000 };
 static word page[128];
-static word capacity;
-static int mmc_ready, can_trim;
+static word capacity, sd_rca;
+static int mmc_ready, can_trim, sdsc;
 static void progress(word sectors);
 
 static int idle(host h, word reg, word mask)
@@ -40,6 +40,15 @@ static int clock_card(host h, word divider)
 static int command(host h, word flags, word arg)
 {
     progress(0);
+    /* All callers, including USB DMA, supply logical sectors. Only memory
+       commands use byte addresses on SDSC. CMD6/16/23 keep their arguments. */
+    if (h == SD && sdsc && (flags & DATA)) {
+        word cmd = flags & 63;
+        if (cmd == 17 || cmd == 18 || cmd == 24 || cmd == 25) {
+            if (arg >= capacity || h[BYTES] / 512 > capacity - arg) return 0;
+            arg <<= 9;
+        }
+    }
     if (!idle(h, STATUS, 512)) return 0;
     h[RAW] = ~0u;
     h[ARG] = arg;
@@ -55,6 +64,45 @@ static int command(host h, word flags, word arg)
 
 #include "full_layout.h"
 static int full_owned;
+#include "boot_journal.h"
+static word journal_target;
+
+static int sdsc_empty_fifo(void)
+{
+    if (SD[STATUS] & 4) return 1;
+    SD[CTRL] |= 2;
+    return idle(SD, CTRL, 2) && (SD[STATUS] & 4);
+}
+
+/* Stock 030746A8 primes the 32-word FIFO before CMD24. Service the
+   same 16-word TXDR threshold as 030743D6, with interrupts masked. */
+static int sdsc_write(word lba, const word *p)
+{
+    if (!sdsc_empty_fifo()) return 0;
+    for (word i = 0; i < 32; ++i) SD[FIFO] = *p++;
+    SD[LENGTH] = 512;
+    SD[BYTES] = 512;
+    if (!command(SD, 24 | RESPONSE | DATA | WRITE, lba) ||
+        (SD[RESP] & 0xFDFFE080)) return 0;
+    for (word left = 96, wait = LIMIT; wait; --wait) {
+        if (!(wait & 255)) progress(0);
+        word irq = SD[RAW];
+        if (irq & ERRORS) return 0;
+        if ((irq & 8) && left) return 0;
+        if (irq & 16) {
+            if (left) {
+                if (((SD[STATUS] >> 17) & 8191) > 16) continue;
+                for (word i = 0; i < 16; ++i) SD[FIFO] = *p++;
+                left -= 16;
+            }
+            SD[RAW] = 16;
+        }
+        /* commit_sd times DAT0 from DTO with TIMER0. */
+        if (irq & 8) return 1;
+    }
+    return 0;
+}
+
 static int transfer(host h, word cmd, word lba, word *p)
 {
     // CMD23 supplies a finite count. Never send an open-ended write.
@@ -75,6 +123,10 @@ static int transfer(host h, word cmd, word lba, word *p)
     }
     if (write && h == SD) {
         if (!MIRROR_BURSTS || cmd != 24 || !lba || lba >= capacity || !idle(h,STATUS,512)) return 0;
+        if (sdsc) return sdsc_write(lba, p);
+    } else if (write && MIRROR_BURSTS && h==MMC && cmd==24 &&
+               lba-BJ_BASE<BJ_SECTORS) {
+        if (!mmc_ready || lba!=journal_target) return 0;
     } else if (write && (h != MMC || !mmc_ready ||
         ((lba < BANK_START || lba >= BANK_END) &&
          !(full_owned && lba>=FULL_ROOT && lba<FULL_END))))
@@ -160,6 +212,7 @@ static inline int read_group(word lba, word count, word *dst)
 static __attribute__((section(".early"),noinline)) int start_card(host h)
 {
     int sd = h == SD;
+    if (sd) sd_rca = 0;
     word shift = sd ? 0 : 1;
     REG(0x40180084) = 0x01000000u << shift;
     REG(0x40180098) = 0x08000000u << shift;
@@ -177,28 +230,42 @@ static __attribute__((section(".early"),noinline)) int start_card(host h)
     if (!clock_card(h, 30)) return -1;
     for (volatile word i = 0; i < 100000; ++i) {}
     if (!command(h, 0x8000, 0)) return -1;
-    if (sd) {
-        if (!command(h, 8 | RESPONSE, 0x1AA)) return (h[RAW] & ERRORS) == 0x100 ? 0 : -1;
-        if ((h[RESP] & 0xFFF) != 0x1AA) return -1;
-    }
+    /* SD 1.x does not answer CMD8. Probe CMD55 before declaring the slot empty. */
+    int legacy = sd && !command(h, 8 | RESPONSE, 0x1AA);
+    if (legacy && (h[RAW] & ERRORS) != 0x100) return -1;
+    if (sd && !legacy && (h[RESP] & 0xFFF) != 0x1AA) return -1;
     for (word tries = 0; ; ++tries) {
         if (tries == 4096) return -1;
-        if (sd && (!command(h, 55 | RESPONSE, 0) || !(h[RESP] & 32))) return -1;
-        if (!command(h, (sd ? 41 : 1) | OCR, 0x40FF8000)) return -1;
+        if (sd && !command(h, 55 | RESPONSE, 0))
+            return legacy && !tries && (h[RAW] & ERRORS) == 0x100 ? 0 : -1;
+        if (sd && !(h[RESP] & 32)) return -1;
+        if (!command(h, (sd ? 41 : 1) | OCR, legacy ? 0x00FF8000 : 0x40FF8000)) return -1;
         if (h[RESP] >> 31) break;
     }
-    if (!(h[RESP] & (1u << 30)) || !command(h, 2 | LONG, 0)) return -1;
+    int sectors = !!(h[RESP] & (1u << 30));
+    if ((!sd && !sectors) || (legacy && sectors)) return -1;
+    if (sd) sdsc = !sectors;
+    if (!command(h, 2 | LONG, 0)) return -1;
     if (!sd) save_cid(h);
     if (!command(h, 3 | RESPONSE, sd ? 0 : 1 << 16)) return -1;
     word rca = sd ? h[RESP] & 0xFFFF0000 : 1 << 16;
     if (!rca || !command(h, 9 | LONG, rca)) return -1;
-    if (sd) {
+    if (sd && sdsc) {
+        /* CSD v1: C_SIZE[73:62], C_SIZE_MULT[49:47], READ_BL_LEN[83:80]. */
+        word size = ((h[14] & 1023) << 2) | (h[13] >> 30);
+        word mult = (h[13] >> 15) & 7, len = (h[14] >> 16) & 15;
+        if (h[15] >> 30 || len < 9 || len > 11) return -1;
+        capacity = (size + 1) << (mult + 2 + len - 9);
+        if (capacity > 0x400000) return -1;
+    } else if (sd) {
         if (h[15] >> 30 != 1) return -1;
         capacity = ((((h[14] & 63) << 16) | (h[13] >> 16)) + 1) << 10;
         if (!capacity) return -1;
     }
     if (!command(h, 7 | RESPONSE, rca) || (h[RESP] & 0xFDFFE080)
         || !idle(h, STATUS, 512) || !clock_card(h, 2)) return -1;
+    if (sd && sdsc && (!command(h, 16 | RESPONSE, 512) || (h[RESP] & 0xFDFFE080))) return -1;
+    if (sd) sd_rca = rca; /* CMD16 replaced CMD7's argument on SDSC. */
     if (!sd) {
         /* EXT_CSD: exact geometry, user area, disabled volatile write cache. */
         byte *ext = (byte *)page;

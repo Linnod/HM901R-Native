@@ -109,6 +109,7 @@ class RadioLED(unittest.TestCase):
 class Api(unittest.TestCase):
     def test_commands(self):
         args = {
+            "CLEAR_BATTERY_HISTORY": (0x12345678,),
             "GET_TRACK_INFO": ([1, 2, 1],), "PLAY": ([(15, 10), (12, 12)], 1, False, 0),
             "PLAY_INDEX": (1,), "GET_QUEUE": (65536, 32), "SEEK": (1, 234), "SET_SHUFFLE": (True,), "SET_REPEAT": (2,),
             "SET_VOLUME": (0,), "SET_GAIN": (1,), "SET_OUTPUT": (0,), "SET_CHARGING": (False,),
@@ -119,8 +120,8 @@ class Api(unittest.TestCase):
             "SET_LED_SETTINGS": (0,1,2,True,False,3), "SET_DAC_MODE": (2,), "GET_BATTERY_HISTORY": (1, 2**40), "SET_TIME": (1800000000,),
         }
         sizes = [1,1,17,27,5,9,1,1,1,1,1,9,2,2,2,2,2,1,2,1,5,1,2,1,10,1,7,1,8,1,8,1,1,9,1,1,1,1,2,1,9,12,1,1,1,1,7]
-        sizes.extend([1, 2, 1, 10, 1, 5])
-        codes = [*range(1, 0x30), 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a]
+        sizes.extend([1, 2, 1, 10, 1, 5, 5])
+        codes = [*range(1, 0x30), 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x3b]
         for op, name, size in zip(codes, api.COMMANDS, sizes, strict=True):
             data = api.request(name, *args.get(name, ()))
             self.assertEqual((data[0], len(data)), (op, size))

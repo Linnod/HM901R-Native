@@ -216,13 +216,13 @@ static void request_power(unsigned op)
 // zero. Variable-length requests have private streaming parsers.
 void api_command(const BYTE *p,unsigned n,unsigned offset,unsigned total)
 {
-    static const BYTE args[SET_TIME+1]={
+    static const BYTE args[CLEAR_BATTERY_HISTORY+1]={
         [PLAY_INDEX]=4,[GET_QUEUE]=8,[SEEK]=8,[SET_SHUFFLE]=1,[SET_REPEAT]=1,[SET_VOLUME]=1,
         [SET_GAIN]=1,[SET_OUTPUT]=1,[SET_CHARGING]=1,[SET_SLEEP]=4,
         [SET_AUTO_POWER_OFF]=1,[SET_BUTTONS]=9,[SET_HOLD_SETTINGS]=6,
         [SET_PLAYBACK_SETTINGS]=7,[SET_STARTUP_SETTINGS]=7,[GET_LIBRARY]=8,
         [GET_DIAGNOSTICS]=1,[OTA_BEGIN]=8,[SET_LED_SETTINGS]=sizeof(LedSettings),[SET_DAC_MODE]=1,
-        [GET_BATTERY_HISTORY]=9,[SET_TIME]=4
+        [GET_BATTERY_HISTORY]=9,[SET_TIME]=4,[CLEAR_BATTERY_HISTORY]=4
     };
     if (!offset) reply.code=*p;
     unsigned op=reply.code;
@@ -247,9 +247,10 @@ void api_command(const BYTE *p,unsigned n,unsigned offset,unsigned total)
         return;
     }
     if (!last) return;
-    if (!op || (op>SET_LED_SETTINGS && op<GET_DAC_MODE) || op>SET_TIME) { api_result(API_UNKNOWN,0,0); return; }
-    if (total!=1u+args[op]) { api_result(API_INVALID,0,0); return; }
-    if (op==PLAY_INDEX || (op>=PAUSE && op<=SET_OUTPUT) ||
+    if (!op || (op>SET_LED_SETTINGS && op<GET_DAC_MODE) || op>CLEAR_BATTERY_HISTORY) { api_result(API_UNKNOWN,0,0); return; }
+    unsigned history=op==GET_DIAGNOSTICS && n>=2 && p[1]==6;
+    if (total!=1u+args[op]+4*history) { api_result(API_INVALID,0,0); return; }
+    if (op==CLEAR_BATTERY_HISTORY || op==PLAY_INDEX || (op>=PAUSE && op<=SET_OUTPUT) ||
         (op>=SET_CHARGING && op<=SET_STARTUP_SETTINGS && (op&1)) ||
         (op>=OTA_BEGIN && op<=POWER_OFF) || op==SET_LED_SETTINGS || op==SET_DAC_MODE)
         idle_since=native_ms();
@@ -274,9 +275,10 @@ void api_command(const BYTE *p,unsigned n,unsigned offset,unsigned total)
         break;
     case GET_TIME:
     case SET_TIME:
+    case CLEAR_BATTERY_HISTORY:
     case GET_BATTERY_HISTORY_INFO:
     case GET_BATTERY_HISTORY: history_command(op,p); break;
-    case GET_DIAGNOSTICS: diagnostic_command(p[1]); break;
+    case GET_DIAGNOSTICS: diagnostic_command(p[1],history ? ld_32(p+2) : 0); break;
     case GET_OTA_STATUS: case OTA_BEGIN: case OTA_CANCEL:
         if (op==OTA_BEGIN && !resume_clocks()) api_result(API_ERROR,0,0);
         else ota_command(op,p+1);
@@ -366,7 +368,7 @@ void app_poll(void)
     if (pause_power.phase==OUTPUT_ON) leds_poll(catalog_running());
     int protected=usb==SHARING || catalog_running() || ota_state();
     unsigned minutes=saved.prefs.timeout;
-    if (protected || !discharging || usb_input || active_format || mode==MUSIC_PLAYING || !minutes)
+    if (protected || history_clearing() || !discharging || usb_input || active_format || mode==MUSIC_PLAYING || !minutes)
         idle_since=now;
     else if (now-idle_since>=60000*minutes) shutdown_player(0,0);
     if (!protected && get_sleep(now)==~0u) shutdown_player(0,0);

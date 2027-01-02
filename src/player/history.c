@@ -1,4 +1,4 @@
-// Two installation-owned rings. Publish the data sector before its commit index.
+// Two persistent rings. Publish the data sector before its commit index.
 #include "history.h"
 #include "api.h"
 #include "reports.h"
@@ -13,7 +13,8 @@ typedef uint32_t u32;
 typedef uint64_t u64;
 enum { CURVE, HEALTH, INDEX=32, LOOK=16, SPLIT=24576, END=32768, POINTS=19,
        GAP=1024, RESET=2048, CLOSING=4096, FULL=8192, FIRST=16384, VBUS=32, PERMIT=64,
-       DISCOVER=1, VERIFY, CHECK_FIRST, RUN, BLOCKED };
+       DISCOVER=1, VERIFY, CHECK_FIRST, RUN, BLOCKED, CLEARING };
+#define CLEAR_MAGIC 0x31524342u // BCR1
 typedef struct {
     u32 utc,ticks;
     u16 rep,vf,volt;
@@ -34,7 +35,7 @@ typedef union {
     u32 words[128];
     u8 bytes[512];
 } Page;
-typedef struct { u64 head; u32 lost,skips,dirty; } Ring;
+typedef struct { u64 head; u32 owner,lost,skips,dirty; } Ring;
 typedef struct {
     Ring rings[2];
     u64 allowed[2];
@@ -52,6 +53,7 @@ _Static_assert(sizeof(Page)==512 && __builtin_offsetof(Page,d.crc)==508,"page");
 _Static_assert(sizeof(Point)==24 && sizeof(Health)==62 && __builtin_offsetof(Page,d.payload)==32,"records");
 _Static_assert(END==(unsigned)BATTERY_HISTORY_SECTORS,"history extent");
 static Journal history;
+int history_clearing(void) { return history.phase==CLEARING; }
 
 // Native uptime remains monotonic. Only the battery-backed interval between
 // the last saved UTC sample and this boot depends on the MAX17262 oscillator.
@@ -246,6 +248,38 @@ static void next_ring(Journal *j)
     j->phase=RUN;
     j->reason=1;
 }
+// Sector zero is the durable reset marker. Invalidate all cursors and
+// buffered samples together, keeping the clock's uptime across the reset.
+static void restart_history(Journal *j,unsigned phase)
+{
+    u32 sec=j->sec,last=j->last_ms;
+    memset(j,0,sizeof *j);
+    j->sec=sec; j->last_ms=last;
+    j->phase=phase;
+    j->scan=phase==CLEARING;
+}
+
+static void clear_step(Journal *j)
+{
+    // Skip blank sectors. The next turn rereads no scratch state because
+    // the clock may have borrowed the buffer in the meantime.
+    if (j->scan<END && !j->stage) {
+        if (!read_page(j,j->scan)) return;
+        if (blank_page(j->scratch.words)) j->scan++;
+        else j->stage=1;
+        return;
+    }
+    memset(&j->scratch,0,sizeof j->scratch);
+    if (native_battery_write(j->scan==END ? 0 : j->scan,&j->scratch)) {
+        fault(j,7); return;
+    }
+    if (j->scan==END) {
+        restart_history(j,RUN);
+        j->rings[CURVE].owner=j->rings[HEALTH].owner=handoff[4];
+        j->reason=1;
+    } else { j->scan++; j->stage=0; }
+}
+
 static void discover(Journal *j)
 {
     unsigned r=j->stream, at, id=handoff[4];
@@ -254,11 +288,22 @@ static void discover(Journal *j)
     if (j->phase==DISCOVER && j->scan<INDEX) {
         at=base(r)+j->scan++;
         if (!read_page(j,at) || blank_page(p->words)) return;
-        if (!valid(p,id,r,1,at)) { t->dirty|=1u<<(j->scan-1); return; }
+        if (!at && p->d.magic==CLEAR_MAGIC && p->d.id==id && p->d.crc==crc(p)) {
+            for (unsigned i=2;i<127;i++) if (p->words[i]) { fault(j,3); return; }
+            restart_history(j,CLEARING);
+            return;
+        }
+        // Stock recovery can replace the installation root while leaving
+        // both rings intact. Require one consistent owner and verify its
+        // newest commit before allowing any reads or writes.
+        if (!valid(p,p->d.id,r,1,at)) { t->dirty|=1u<<(j->scan-1); return; }
+        if (t->owner && t->owner!=p->d.id) { fault(j,3); return; }
+        t->owner=p->d.id;
         if (p->d.pos>t->head) { t->head=p->d.pos; j->expected=p->words[4]; }
         return;
     }
     if (j->phase==DISCOVER) {
+        if (!t->owner) t->owner=id;
         if (!t->head && !t->dirty) { next_ring(j); return; }
         if (t->head) j->phase=VERIFY;
         else {
@@ -280,7 +325,7 @@ static void discover(Journal *j)
     }
     at=offset(r,t->head,0);
     if (!read_page(j,at)) return;
-    if (!valid(p,id,r,0,at) || p->d.pos!=t->head || p->d.crc!=j->expected) {
+    if (!valid(p,t->owner,r,0,at) || p->d.pos!=t->head || p->d.crc!=j->expected) {
         fault(j,4); return;
     }
     if (r) {
@@ -388,7 +433,7 @@ static void build_page(Journal *j,unsigned ix,u64 pos)
     Ring *t=&j->rings[r];
     Page *p=&j->scratch;
     memset(p,0,sizeof *p);
-    p->d.magic=magic(r,ix); p->d.id=handoff[4]; p->d.pos=pos;
+    p->d.magic=magic(r,ix); p->d.id=t->owner; p->d.pos=pos;
     if (ix) {
         p->words[4]=j->expected;
         p->d.crc=crc(p);
@@ -414,6 +459,7 @@ static void write_step(Journal *j)
     unsigned r=j->active;
     Page *p=&j->scratch;
     u64 head=j->rings[r].head;
+    u32 owner=j->rings[r].owner;
     if (j->stage==1 && (++j->step>LOOK || head+j->step<=head)) { fault(j,5); return; }
     u64 pos=head+j->step;
     unsigned ix=j->stage==2 || j->stage==4 || j->stage==6;
@@ -421,7 +467,7 @@ static void write_step(Journal *j)
     if (at<base(r) || at>=base(r)+size(r)+INDEX) { fault(j,6); return; }
     if (j->stage<=2) {
         if (!read_page(j,at)) return;
-        if (!blank_page(p->words) && !valid(p,handoff[4],r,ix,at)) {
+        if (!blank_page(p->words) && !valid(p,owner,r,ix,at)) {
             j->stage=1; return;
         }
         ++j->stage;
@@ -429,13 +475,13 @@ static void write_step(Journal *j)
     }
     if (j->stage>=5) {
         if (!read_page(j,at)) return;
-        if (!valid(p,handoff[4],r,ix,at) || p->d.pos!=pos ||
+        if (!valid(p,owner,r,ix,at) || p->d.pos!=pos ||
             (ix ? p->words[4] : p->d.crc)!=j->expected) { fault(j,7); return; }
         if (ix) commit(j); else j->stage=4;
         return;
     }
     build_page(j,ix,pos);
-    if (!valid(p,handoff[4],r,ix,at)) { fault(j,8); return; }
+    if (!valid(p,owner,r,ix,at)) { fault(j,8); return; }
     u32 before=native_ticks24();
     int failed=native_battery_write(at,p);
     u32 us=(native_ticks24()-before)/24;
@@ -450,11 +496,30 @@ void history_command(unsigned op,const u8 *p)
 {
     Journal *j=&history;
     if (op==GET_TIME || op==SET_TIME) { clock_command(op,p); return; }
+    if (op==CLEAR_BATTERY_HISTORY) {
+        u32 id;
+        memcpy(&id,p+1,4);
+        if (!id || id!=handoff[4]) { api_result(API_INVALID,0,0); return; }
+        if (j->phase==CLEARING || !(history_flags()&HISTORY_IDLE)) {
+            api_result(API_ERROR,0,0); return;
+        }
+        Page *marker=&j->scratch;
+        memset(marker,0,sizeof *marker);
+        marker->d.magic=CLEAR_MAGIC;
+        marker->d.id=id;
+        marker->d.crc=crc(marker);
+        if (native_battery_write(0,marker)) {
+            fault(j,7); api_result(API_ERROR,0,0); return;
+        }
+        restart_history(j,CLEARING);
+        api_result(API_OK,0,0);
+        return;
+    }
     if (op==GET_BATTERY_HISTORY_INFO) {
         u32 report[]={j->phase,j->error,handoff[4],j->failed_sweeps,
             (u32)j->rings[0].head,(u32)(j->rings[0].head>>32),
             (u32)j->rings[1].head,(u32)(j->rings[1].head>>32),
-            j->n|(j->health_n<<8)|(j->stage<<16),j->writes,j->peak_us};
+            j->phase==CLEARING ? j->scan-1 : j->n|(j->health_n<<8)|(j->stage<<16),j->writes,j->peak_us};
         for (unsigned r=0;r<2;r++) j->allowed[r]=j->rings[r].head;
         api_result(API_OK,report,sizeof report);
         return;
@@ -468,9 +533,15 @@ void history_command(unsigned op,const u8 *p)
     if (j->phase!=RUN || pos!=j->allowed[r] ||
         j->rings[r].head-pos>=size(r)-LOOK || !(history_flags()&(HISTORY_IDLE|HISTORY_BUFFERED)) ||
         native_read(BATTERY_HISTORY_BASE+at,1,&j->scratch) ||
-        !valid(&j->scratch,handoff[4],r,0,at) || j->scratch.d.pos!=pos) {
+        !valid(&j->scratch,j->rings[r].owner,r,0,at) || j->scratch.d.pos!=pos) {
         api_result(API_ERROR,0,0);
         return;
+    }
+    // INFO and OTA identify the active installation. Translate only the
+    // verified RAM copy, leaving the persistent chain and its CRCs intact.
+    if (j->scratch.d.id!=handoff[4]) {
+        j->scratch.d.id=handoff[4];
+        j->scratch.d.crc=crc(&j->scratch);
     }
     memcpy(diagnostics(),&j->scratch,512);
     j->allowed[r]=j->scratch.d.prev;
@@ -503,6 +574,10 @@ void history_poll(unsigned now,int close)
         if (!close) return;
     }
     if (j->phase==BLOCKED) return;
+    if (j->phase==CLEARING) {
+        if (!close && (flags&HISTORY_IDLE)) clear_step(j);
+        return;
+    }
     if (j->phase!=RUN) {
         if (writable && !close) discover(j);
         return;

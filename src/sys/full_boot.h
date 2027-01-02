@@ -47,6 +47,7 @@ static int valid_header(word *h)
 
 static int verify_packet(void)
 {
+    record(B_VERIFY,header[3],header[6]);
     word sum = 0, literals = 0;
     for (word i = 1; i < header[6] / 512; i++) {
         progress(i);
@@ -63,7 +64,9 @@ static int verify_packet(void)
             }
         }
     }
-    return sum == header[8] && 1 + FULL_MAP + literals == header[6] / 512;
+    int valid=sum == header[8] && 1 + FULL_MAP + literals == header[6] / 512;
+    record(valid ? B_VERIFIED : B_FAILURE,B_VERIFY,sum);
+    return valid;
 }
 
 #include "provision.h"
@@ -145,13 +148,16 @@ static int verify_full(word slot, word src)
         if (!persist(FULL_SLOT(slot), buffer)) return 0;
     }
     if (!src && header[4] == OTA_GOOD && read_sector(FULL_END - 2 + slot, cached) &&
-        matches_start(cached))
+        matches_start(cached)) {
+        record(B_CACHE,slot,cached[4]);
         return load_native(slot) && startup_crc() == cached[4];
+    }
 
     word sum = 0;
     for (word i = 0; i < BANK_SECTORS; i++) {
         if (!(i % 16)) {
             if (src) {
+                if (!(i%4096)) record(B_PROGRESS,slot,i);
                 progress(i);
                 if (!update_block(src, FULL_SLOT(slot) + 1, i, &cursor)) return 0;
             } else if (!transfer(MMC, 18, FULL_SLOT(slot) + 1 + i, buffer)) return 0;
@@ -174,12 +180,16 @@ static word good_order(word slot)
 
 static int load_full(word slot)
 {
-    return slot < 2 && good_order(slot) && verify_full(slot, 0);
+    record(B_LOAD,slot,0);
+    int ok=slot < 2 && good_order(slot) && verify_full(slot, 0);
+    record(ok ? B_LOADED : B_FAILURE,B_LOAD,slot);
+    return ok;
 }
 
 static word attempt(word slot, word next)
 {
     word source = full_card ? SOURCE_CARD : SOURCE_STAGE;
+    record(B_SELECT,source,next);
     if (!read_sector(FULL_SLOT(next), cached)) goto error;
     /* A torn TRIAL -> GOOD transition may have changed only one byte.
        Keep the receipt for replay suppression. Only an intact GOOD may
@@ -207,21 +217,27 @@ static word attempt(word slot, word next)
         return slot;
     }
     if (!full_accept(page, header[2], header[3])) goto error;
+    checkpoint(B_INSTALL,next,page[3]);
     word order = header[13] + 1;
     for (word j = 0; j < 128; j++) header[j] = page[j];
     if (verify_packet()) {
+        log_flush();
         writing();
         header[13] = order ? order : 1;
         header[14] = source;
         header[15] = 1;
         if (verify_full(next, slot == 2 ? BANK_START : FULL_SLOT(slot) + 1)) {
             header[4] = OTA_TRIAL;
-            if (persist(FULL_SLOT(next), header)) return next;
+            if (persist(FULL_SLOT(next), header)) {
+                checkpoint(B_TRIAL,next,header[3]);
+                return next;
+            }
         }
     }
     card_error = 1;
     if (slot < 2 && !load_full(slot)) stop(UNKNOWN_SLOT);
 error:
+    record(B_FAILURE,B_INSTALL,next);
     card_error = 1;
     return slot;
 }
@@ -232,12 +248,16 @@ static void select_application(void)
     if (speed.active && !card_error && !speed_mmc()) stop(IO_ERROR);
     word slot = 2;
     word rescue = 0, order = 0;
+    record(B_MMC,MMC[WIDTH],MMC[DIV]);
     if (provision()) {
+        log_attach(installation);
+        checkpoint(B_ROOT,installation,provisioned);
         if (installer_crc) {
             if (!unlink_image(verify)) card_error = 1;
             installer_crc = 0;
         }
         word a = good_order(0), b = good_order(1);
+        record(B_SLOT,a,b);
         word preferred = b && (!a || (int)(b-a) > 0);
         /* Reserve the rescue destination before trying either load. */
         if (a || b) {
@@ -267,10 +287,19 @@ static void select_application(void)
     if (full_owned && !card_error) slot = attempt(slot, slot == 2 ? rescue : slot == 0);
     if (slot == 2) stop(NEED_NATIVE);
     end_update_io();
-    if (card_error) error_led();
+    record(B_IO_RESTORED,MMC[WIDTH],MMC[DIV]);
+    if (card_error) {
+        record(B_FAILURE,B_CARD,slot);
+        error_led();
+    }
     else if (provisioned) success_led();
+    record(B_STARTUP,header[2],header[3]);
+    checkpoint(B_HANDOFF,slot,header[15]);
     /* A Native trial confirms through native_ready with TIMER0 still running. */
-    if (header[4] != OTA_TRIAL) restore_led(original);
+    if (header[4] != OTA_TRIAL) {
+        TIMER_CONTROL = 0;
+        restore_led(original);
+    }
     volatile word *boot = (volatile word *)NATIVE_HANDOFF;
     boot[0] = FULL_MAGIC;
     boot[1] = slot;

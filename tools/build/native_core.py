@@ -363,7 +363,7 @@ def compile_core(header):
     assert symbols['stack_top'] - symbols['stack_bottom'] == 6400
     assert symbols['stack_bottom'] == symbols['guard'] + 8
     for name, start, end in (('.decoder', 0x03000000, 0x0301dc00),
-                             ('.stacks', 0x0301e000, base), ('.pmu', 0x03092000, 0x0309f000)):
+                             ('.stacks', 0x0301e000, base), ('.pmu', 0x03092000, 0x0309ee00)):
         section = elf.get_section_by_name(name)
         assert section['sh_type'] == 'SHT_NOBITS' and section['sh_addr'] == start
         assert 0 < section.data_size <= end - start

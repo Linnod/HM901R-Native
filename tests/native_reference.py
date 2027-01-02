@@ -18,8 +18,8 @@ VECTORS = FIXTURES/'native.json'
 DIGEST = '70a3934b76a7ff3e3b1654dfa1b26beeab4599d7912d1dbaa94531a5d56ea0cd'
 # The IMG builder patches the installed identity into .text after linking.
 # Verify the standalone Preboot ELF separately by its SHA-256 digest.
-LOADER = dict(version=1, name='1.0', identity=0xEA4B52E4, elf=ELF.name,
-              elf_sha256='562abf8bc3317dc8bba8e885ac7bfb1d7c260e4afb3f97662dba13e070d8462c')
+LOADER = dict(version=2, name='1.1', identity=0x380A1F30, elf=ELF.name,
+              elf_sha256='1ba55e5669befe397d9ddc867b7f5686519d67f0c548bcddd2463b322cebec98')
 RATES = (8000,11025,12000,16000,22050,24000,32000,48000,64000,88200,
          128000,176400,44100,96000,192000)
 FORMATS = (2,3,4,5,6,7,9,10,11,12,13,14)

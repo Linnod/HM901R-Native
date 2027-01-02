@@ -78,14 +78,17 @@ def parse_modules(data: bytes) -> list[ModuleDesc]:
     return modules
 
 
-def preload_layout(data):
+def preload_layout(data, *, compact=False):
     """Check the known HM901R layout under the AP30 three-descriptor hypothesis."""
     header = data[:512]
     duplicate = struct.unpack_from('<I', header, 0x1F4)[0]
     assert header[0x1F8:] == b'_HIFIMAN' and duplicate % 512 == 0
     assert data[duplicate:duplicate+512] == header
     # Stock 1A IMG 05A4BE and 8A IMG 07559A calculate the card file size.
-    assert len(data) == ((duplicate + 0x103FFF) & ~0xFFFFF) + 4
+    if compact:
+        assert len(data) == 0x6004 and duplicate == 0x5E00
+    else:
+        assert len(data) == ((duplicate + 0x103FFF) & ~0xFFFFF) + 4
     assert len(data) - 4 <= 0x5800 * 512
     table, length = struct.unpack_from('<II', header, 0x6C)
     base, count = struct.unpack_from('<II', data, table)

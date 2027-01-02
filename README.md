@@ -14,16 +14,15 @@ to explore and unlock everything the player's hardware can do.
 - **Remote control and library API** — [Player API v1](src/player/api.h) over binary Bluetooth SPP with a metadata-only music catalog, queue management, startup settings and a [Windows controller](tools/player/README.md).
 - **Bluetooth audio and USB** — switch between phone media audio and card playback, toggle USB DAC mode, and expose SD/eMMC over USB mass storage.
 - **Hardware controls and power** — configurable button mappings, HOLD behavior, gain and charging control, and persistent battery history export.
-- **Diagnostics and crash journal** — RAM event traces and exception capture retained across reset and saved to eMMC for offline source-line decoding.
+- **Diagnostics and crash journal** — Preboot writes startup and update events directly to eMMC. Native provides Bluetooth access to these logs, session traces and saved crashes.
 
 ## Getting started
 
-To move from verified Stock to Native without installing a compiler or build tools:
+Choose one package from the [latest pre-release](https://github.com/Linnod/HM901R-Native/releases/tag/latest) and follow [INSTALL.md](INSTALL.md#installing-by-card).
 
-1. Open the **[Preboot Web Patcher](https://linnod.github.io/HM901R-Native/)**.
-2. Drop your own verified Stock `HM901RFW.IMG` to build `Preboot 1.0` locally in the browser (nothing is uploaded).
-3. Download the latest tested Native `HM901RFW.IMG` from the **[latest pre-release](https://github.com/Linnod/HM901R-Native/releases/tag/latest)**.
-4. Follow the card installation steps in [INSTALL.md](INSTALL.md#first-installation-from-stock) to flash Preboot and then Native.
+- **Stock → Native** — use `Installer-<Preboot>-<Native>.zip` for both components in one card file. If unavailable, use the [two-step installation](INSTALL.md#two-step-installation).
+- **Native update** — use `Native-<Native>.zip` or the identical raw IMG.
+- **Preboot update** — use `Preboot-<Preboot>.zip` only with a [compatible loader](INSTALL.md#updating-an-installed-native).
 
 ## Documentation
 

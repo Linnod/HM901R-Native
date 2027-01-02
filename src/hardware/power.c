@@ -347,7 +347,8 @@ static void inhibit(unsigned active)
 
 static void charge_light(unsigned color)
 {
-    static unsigned shown;
+    /* The loader may have left either active-low LED on across reset. */
+    static unsigned shown=~0u;
     if (color==shown) return;
     shown=color;
     REG(0x40160000)=(REG(0x40160000)|LEDS)&~color;
