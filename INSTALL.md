@@ -12,6 +12,8 @@ Back up player and card data. Charge the player and keep power stable. Place **o
 
 ### First installation from Stock
 
+> **Important:** Installer is only for switching from Stock to Native. It cannot update an existing Native installation. Use `Native-<Native>.zip` for updates.
+
 Use a writable FAT32 card. A 4–32 GB microSDHC card is recommended. The combined Installer also works with a 2 GB SDSC card formatted as FAT32. Check the format first. Small cards often use FAT16. Formatting erases the card.
 
 1. Extract the single `HM901RFW.IMG` from `Installer-<Preboot>-<Native>.zip` in the [latest pre-release](https://github.com/Linnod/HM901R-Native/releases/tag/latest). The extracted file must be exactly 1,048,580 bytes. Keep your original Stock image separately for recovery.

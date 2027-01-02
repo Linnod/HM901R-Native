@@ -20,6 +20,8 @@ to explore and unlock everything the player's hardware can do.
 
 Choose one package from the [latest pre-release](https://github.com/Linnod/HM901R-Native/releases/tag/latest) and follow [INSTALL.md](INSTALL.md#installing-by-card).
 
+> **Important:** Installer is only for switching from Stock to Native. It cannot update an existing Native installation. Use `Native-<Native>.zip` for updates.
+
 - **Stock → Native** — use `Installer-<Preboot>-<Native>.zip` for both components in one card file.
 - **Native update** — use `Native-<Native>.zip`. Extract `HM901RFW.IMG` before copying it to the card.
 - **Preboot update** — use `Preboot-<Preboot>.zip` only with a [compatible loader](INSTALL.md#updating-an-installed-native).
