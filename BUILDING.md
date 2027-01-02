@@ -23,17 +23,6 @@ Require exit code zero and a fresh `checks.json`. Check Git revision, versions, 
 The player report links to the matching ELF and test evidence. A base run also saves `delta.bin`.
 Use only a delta matching the exact source version and CRC. Keep the full IMG for recovery.
 
-## Preboot patch recipe
-
-The [Preboot Web Patcher](https://linnod.github.io/HM901R-Native/) applies `docs/preboot-patch.json` to a user-provided Stock image in the browser.
-After changing `src/sys/recovery.c`, `src/sys/native_preboot.ld`, `tools/build/ota.py`, `tools/build/versions.py` or `firmware/manifest.toml`, regenerate the recipe locally:
-
-```powershell
-.\tools\python.cmd -B -I -u -X utf8 tools\build\preboot_patch.py --stock firmware\stock.img
-```
-
-Run `.\tools\python.cmd -B -I -u -X utf8 tools\build\preboot_patch.py --check` to verify the committed recipe matches the current sources without `stock.img`.
-
 ## Card packages
 
 Run `.\tools\python.cmd -B -I -u -X utf8 tools\build\packages.py` from the repository root on Windows. The [Actions workflow](.github/workflows/native.yml) runs the same Release checks without Stock. Use only the run named by `out/packages/current.json` after success. Each ZIP contains one root `HM901RFW.IMG`. Extract it before copying.

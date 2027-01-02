@@ -21,9 +21,9 @@ Use a writable FAT32 card. A 4–32 GB microSDHC card is recommended. The combin
 
 ### Two-step installation
 
-If the Installer is unavailable, use a FAT32 microSDHC card and the [Preboot Web Patcher](https://linnod.github.io/HM901R-Native/) with your own verified Stock image, or use the [local installation build](BUILDING.md#building-on-windows).
+For a local two-step installation, use a FAT32 microSDHC card and [build the installation files](BUILDING.md#building-on-windows) with `build.cmd --native-install` and your verified Stock image.
 
-1. Install the full Stock-compatible Preboot image from the patcher or `out/native-install/Preboot-1.1/`. The compact Preboot ZIP cannot start from Stock. If Stock powers down first, turn it on again with the same card.
+1. Install the full Stock-compatible Preboot image from `out/native-install/Preboot-1.1/`. The compact Preboot ZIP cannot start from Stock. If Stock powers down first, turn it on again with the same card.
 2. After two seconds of green and power-off, check that the installer is gone. Copy the full Native IMG from the matching Native ZIP or `out/native-install/Native-2.0/`. Power on, let Native start and verify GOOD as above.
 
 ### Updating an installed Native

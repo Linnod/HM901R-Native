@@ -20,7 +20,7 @@ to explore and unlock everything the player's hardware can do.
 
 Choose one package from the [latest pre-release](https://github.com/Linnod/HM901R-Native/releases/tag/latest) and follow [INSTALL.md](INSTALL.md#installing-by-card).
 
-- **Stock → Native** — use `Installer-<Preboot>-<Native>.zip` for both components in one card file. If unavailable, use the [two-step installation](INSTALL.md#two-step-installation).
+- **Stock → Native** — use `Installer-<Preboot>-<Native>.zip` for both components in one card file.
 - **Native update** — use `Native-<Native>.zip` or the identical raw IMG.
 - **Preboot update** — use `Preboot-<Preboot>.zip` only with a [compatible loader](INSTALL.md#updating-an-installed-native).
 
@@ -29,7 +29,7 @@ Choose one package from the [latest pre-release](https://github.com/Linnod/HM901
 | Guide | Contents |
 |---|---|
 | [INSTALL.md](INSTALL.md) | Card installation, Bluetooth OTA, Stock recovery, playback, controls and diagnostics |
-| [BUILDING.md](BUILDING.md) | Building on Windows, Preboot patch recipe, testing and source layout |
+| [BUILDING.md](BUILDING.md) | Building on Windows, card packages, testing and source layout |
 | [tools/player/README.md](tools/player/README.md) | Windows Bluetooth controller, library, OTA and battery history |
 
 ## License
