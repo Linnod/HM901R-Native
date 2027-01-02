@@ -29,7 +29,7 @@ Run `.\tools\python.cmd -B -I -u -X utf8 tools\build\packages.py` from the repos
 
 | ZIP | Intended use |
 |---|---|
-| `Native-<Native>.zip` | Full application for installed Preboot ABI 2. The raw IMG remains available. |
+| `Native-<Native>.zip` | Full application for installed Preboot ABI 2. |
 | `Preboot-<Preboot>.zip` | 24,580-byte loader update for a compact-capable Preboot only. Installed `380A1F30` rejects it. |
 | `Installer-<Preboot>-<Native>.zip` | Single Stock installation with embedded Native. The IMG must be exactly 1,048,580 bytes. |
 
@@ -37,7 +37,7 @@ The [builder](tools/build/compact.py) applies an [isolated loader patch](tools/b
 
 Every push triggers a fresh build, including documentation-only pushes. After checks pass, Actions uploads three separate ZIPs without wrapping them and lists their SHA-256 hashes in the run summary. Generated ZIPs stay out of Git.
 
-**Rolling pre-release.** Each successful push to `main` publishes the same three ZIPs to `latest` alongside the raw Native IMG and matching sources. The release job verifies the downloaded files and checks that the commit is still the tip of `main` so an older run cannot replace a newer build. Checks and ELF files remain in the separate evidence artifact. These are automated PC tests. Hardware testing is separate.
+**Rolling pre-release.** Each successful push to `main` publishes the same three ZIPs to `latest` and the matching source archive. The standalone Native IMG stays in the local build output. The release job verifies the downloaded files and checks that the commit is still the tip of `main` so an older run cannot replace a newer build. Checks and ELF files remain in the separate evidence artifact. These are automated PC tests. Hardware testing is separate.
 
 ## Testing
 

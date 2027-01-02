@@ -89,13 +89,6 @@ jobs:
           archive: false
           if-no-files-found: error
 
-      - name: Upload the card image
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          path: out/player/HM901RFW.IMG
-          archive: false
-          if-no-files-found: error
-
       - name: Upload native ZIP
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -140,13 +133,6 @@ jobs:
       group: native-latest-release
       cancel-in-progress: false
     steps:
-      - name: Download tested image
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: HM901RFW.IMG
-          path: release
-          skip-decompress: true
-
       - name: Download matching sources
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -186,15 +172,13 @@ jobs:
           INSTALLER_SHA: ${{ needs.native.outputs.installer_sha }}
           EXPECTED_SHA256: ${{ needs.native.outputs.sha256 }}
         run: |
-          IMG="release/HM901RFW.IMG"
           SRC="release/native-source-${GITHUB_SHA}.zip"
-          test -f "$IMG"
           test -f "$SRC"
           printf '%s  %s\n' "$SOURCE_SHA" "$SRC" "$NATIVE_SHA" "release/$NATIVE" | sha256sum --check
           printf '%s  %s\n' "$PREBOOT_SHA" "release/$PREBOOT" "$INSTALLER_SHA" "release/$INSTALLER" | sha256sum --check
-          ACTUAL="$(sha256sum "$IMG" | awk '{print toupper($1)}')"
+          ACTUAL="$(unzip -p "release/$NATIVE" HM901RFW.IMG | sha256sum | awk '{print toupper($1)}')"
           if [ "$ACTUAL" != "$EXPECTED_SHA256" ]; then
-            echo "::error::Downloaded HM901RFW.IMG SHA-256 ($ACTUAL) does not match verified SHA-256 ($EXPECTED_SHA256)."
+            echo "::error::Native ZIP member SHA-256 ($ACTUAL) does not match verified SHA-256 ($EXPECTED_SHA256)."
             exit 1
           fi
 
@@ -210,7 +194,6 @@ jobs:
           PACKET_BYTES: ${{ needs.native.outputs.packet_bytes }}
           IMG_SHA256: ${{ needs.native.outputs.sha256 }}
         run: |
-          IMG="release/HM901RFW.IMG"
           SRC="release/native-source-${GITHUB_SHA}.zip"
           SRC_NAME="native-source-${GITHUB_SHA}.zip"
           TITLE="HM901R Native latest (${VERSION})"
@@ -222,10 +205,10 @@ jobs:
           - **Version:** \`${VERSION}\`
           - **CRC:** \`${CRC}\`
           - **Packet size:** \`${PACKET_BYTES}\` bytes
-          - **SHA-256 (\`HM901RFW.IMG\`):** \`${IMG_SHA256}\`
+          - **Native IMG SHA-256 (inside \`$NATIVE\`):** \`${IMG_SHA256}\`
           - **Matching sources (GPL-2.0-or-later):** \`${SRC_NAME}\`
 
-          Use \`$NATIVE\` or the raw IMG to update Native. Extract one HM901RFW.IMG to a FAT32 card. Follow [INSTALL.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/INSTALL.md).
+          Use \`$NATIVE\` to update Native. Extract HM901RFW.IMG from the chosen ZIP to the root of a FAT32 card. Follow [INSTALL.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/INSTALL.md).
           From Stock, use $INSTALLER to install both components in one step. Use $PREBOOT only to update a compact-capable loader. Loader 380A1F30 rejects it.
 
           This automated pre-release passed PC checks. Hardware testing is separate.
@@ -236,8 +219,8 @@ jobs:
           printf '\nZIP SHA-256\n\n' >> release-notes.md
           sha256sum "${PACKAGES[@]}" | sed 's|  release/|  |;s/^/    /' >> release-notes.md
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            OLD_ASSETS="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name | select(test("^(native-source-[0-9a-f]+|(Native|Preboot|Installer)-[0-9.-]+)[.]zip$"))')"
-            gh release upload "$TAG" "$SRC" "$IMG" "${PACKAGES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+            OLD_ASSETS="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name | select(. == "HM901RFW.IMG" or test("^(native-source-[0-9a-f]+|(Native|Preboot|Installer)-[0-9.-]+)[.]zip$"))')"
+            gh release upload "$TAG" "$SRC" "${PACKAGES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
             gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG}" \
               -f sha="$GITHUB_SHA" -F force=true
             gh release edit "$TAG" \
@@ -252,7 +235,7 @@ jobs:
               fi
             done <<< "$OLD_ASSETS"
           else
-            gh release create "$TAG" "$SRC" "$IMG" "${PACKAGES[@]}" \
+            gh release create "$TAG" "$SRC" "${PACKAGES[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
               --title "$TITLE" \
